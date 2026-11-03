@@ -1,0 +1,45 @@
+name: gdrive-team-uploader
+
+services:
+  gdrive-team-uploader:
+    image: gdrive-team-uploader:local
+    build:
+      context: .
+      target: runtime
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 35s
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_PATH: /app/data/uploader.sqlite
+      DOTENV_CONFIG_QUIET: "true"
+    ports:
+      # Host port 3000 -> container port 3000; do not expose plaintext to the LAN.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./.env:/app/.env:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks: [uploader]
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "fetch('http://127.0.0.1:3000/health/ready', {signal: AbortSignal.timeout(3000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  uploader:
+    # Outbound Google HTTPS and Cloudflare connectivity are required.
+    driver: bridge
