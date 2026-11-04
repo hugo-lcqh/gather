@@ -204,7 +204,7 @@ test.describe('E2E Upload Workflow', () => {
     await expect(page.getByText('Đã tạo link chia sẻ. Sao chép link để gửi cho nhóm.')).toBeVisible();
 
     // Check share card in list
-    const shareItem = page.locator('.share-list li').filter({ hasText: 'Album Hậu Trường MV 2026' });
+    const shareItem = page.locator('.link-list li').filter({ hasText: 'Album Hậu Trường MV 2026' });
     await expect(shareItem).toBeVisible();
     await expect(shareItem).toContainText('Có mã PIN');
     await expect(shareItem).toContainText('3 GiB / file');

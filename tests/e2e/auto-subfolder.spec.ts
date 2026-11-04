@@ -377,12 +377,12 @@ test('lost browser 201 response replays the completed share and renders one list
   await expect(page.getByRole('button', { name: 'Thử lại tạo link', exact: true })).toBeEnabled();
   expect(app.db.listShares()).toHaveLength(1);
   await page.getByRole('button', { name: 'Làm mới danh sách', exact: true }).click();
-  await expect(page.locator('.share-list li')).toHaveCount(1);
+  await expect(page.locator('.link-list li')).toHaveCount(1);
   expect(attempts).toHaveLength(1);
   await page.getByRole('button', { name: 'Thử lại tạo link', exact: true }).click();
   await expect(page.getByText(SUCCESS, { exact: true })).toBeVisible();
   expect(attempts[1]).toEqual(attempts[0]);
-  await expect(page.locator('.share-list li')).toHaveCount(1);
+  await expect(page.locator('.link-list li')).toHaveCount(1);
   expect(app.google.allocations).toBe(1);
   expect(app.google.folderPosts).toHaveLength(1);
 });
