@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Copy, Folder, Plus, RotateCcw } from 'lucide-react';
-import { MAX_FILE_BYTES } from '../shared/contracts';
+import { MAX_FILE_BYTES, normalizeFolderName } from '../shared/contracts';
+import type { CreateShareRequest } from '../shared/contracts';
 import type { AdminShareDto, AnalyticsQuery, AnalyticsResponse, UploadersResponse, AdminUploadsResponse, AdminMonitoredUploadDto, DriveStatusResponse, UploadStatus, ObservedUploadPhase } from '../shared/contracts';
 import './admin-v2.css';
 import { ApiClient, ApiError } from './api';
@@ -30,10 +31,10 @@ export function parseDriveFolder(value: string): string {
   throw new Error('Dán Folder ID hoặc URL thư mục https://drive.google.com/drive/folders/…');
 }
 
-export interface AdminDashboardProps { api: ApiClient }
+export interface AdminDashboardProps { api: ApiClient; activity?: boolean }
 
 /** Authenticated share management; the route owns login/session/logout. */
-export function AdminDashboard({ api }: AdminDashboardProps) {
+export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
   const [shares, setShares] = useState<AdminShareDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -46,6 +47,25 @@ export function AdminDashboard({ api }: AdminDashboardProps) {
   const [pin, setPin] = useState('');
   const [limit, setLimit] = useState('10');
   const [busy, setBusy] = useState(false);
+  const [folderMode, setFolderMode] = useState<'auto' | 'manual'>('auto');
+  // In-memory only: retries must never mint a new key or reconstruct a payload from form state.
+  const [pending, setPending] = useState<{ key: string; payload: CreateShareRequest } | null>(null);
+  const inFlight = useRef(false);
+  const [canRetry, setCanRetry] = useState(false);
+  const [retryAt, setRetryAt] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const titleInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!retryAt) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const checkDeadline = () => {
+      const remaining = retryAt - Date.now();
+      if (remaining <= 0) setWaiting(false);
+      else timer = setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647));
+    };
+    checkDeadline();
+    return () => clearTimeout(timer);
+  }, [retryAt]);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError(''); setLoadFailed(false);
     void api.listShares(controller.signal).then((result) => { if (!controller.signal.aborted) setShares(result.shares); })
@@ -53,20 +73,53 @@ export function AdminDashboard({ api }: AdminDashboardProps) {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [api, attempt]);
-  async function create(event: FormEvent) {
-    event.preventDefault(); if (busy) return;
+  async function submitSnapshot(snapshot: NonNullable<typeof pending>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true); setCanRetry(false); setError(''); setFeedback('');
+    try {
+      const result = await api.createShare(snapshot.payload, snapshot.key);
+      setShares((old) => [result, ...old.filter((share) => share.id !== result.id)]);
+      setTitle(''); setFolder(''); setPin(''); setLimit('10'); setFolderMode('auto');
+      setPending(null); setRetryAt(0); setWaiting(false);
+      setFeedback('Đã tạo link chia sẻ. Sao chép link để gửi cho nhóm.');
+    } catch (reason) {
+      const retryable = reason instanceof ApiError && reason.retryable;
+      const delay = reason instanceof ApiError && Number.isFinite(reason.retryAfterMs) ? Math.max(0, reason.retryAfterMs) : 0;
+      setCanRetry(retryable); setRetryAt(Date.now() + delay); setWaiting(delay > 0);
+      setError(reason instanceof ApiError && reason.code === 'CONFLICT'
+        ? retryable ? 'Yêu cầu đang được xử lý. Chờ rồi thử lại với cùng thông tin.' : 'Yêu cầu này không thể tiếp tục. Làm mới danh sách trước khi bắt đầu yêu cầu mới.'
+        : safeError(reason));
+    } finally { inFlight.current = false; setBusy(false); }
+  }
+  function create(event: FormEvent) {
+    event.preventDefault(); if (inFlight.current || pending || loading) return;
     setError(''); setFeedback('');
-    let folderId: string;
-    try { folderId = parseDriveFolder(folder); }
-    catch { setError('Folder chưa hợp lệ. Dán Folder ID hoặc URL thư mục Google Drive.'); return; }
     const maxFileBytes = Math.floor(Number(limit) * 1024 ** 3);
     if (!title.trim() || !Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0 || maxFileBytes > MAX_FILE_BYTES) { setError('Nhập tên link và hạn mức lớn hơn 0, tối đa 10 GB mỗi file.'); return; }
-    setBusy(true);
-    try {
-      const result = await api.createShare({ title: title.trim(), folderId, maxFileBytes, ...(pin ? { passcode: pin } : {}) });
-      setShares((old) => [result, ...old]); setTitle(''); setFolder(''); setPin(''); setFeedback('Đã tạo link chia sẻ. Sao chép link để gửi cho nhóm.');
-    } catch (reason) { setError(safeError(reason)); }
-    finally { setBusy(false); }
+    let destination: { folderMode: 'auto' } | { folderMode: 'manual'; folderId: string };
+    let normalizedTitle = title.trim();
+    if (folderMode === 'auto') {
+      try { normalizedTitle = normalizeFolderName(title); }
+      catch { setError('Tên thư mục phải có 1–200 ký tự, không chứa dấu gạch chéo hoặc ký tự điều khiển, không chỉ là dấu chấm.'); return; }
+      destination = { folderMode: 'auto' };
+    } else {
+      try { destination = { folderMode: 'manual', folderId: parseDriveFolder(folder) }; }
+      catch { setError('Folder chưa hợp lệ. Dán Folder ID hoặc URL thư mục Google Drive.'); return; }
+    }
+    const payload: CreateShareRequest = destination.folderMode === 'auto'
+      ? { title: normalizedTitle, folderMode: 'auto', maxFileBytes, ...(pin ? { passcode: pin } : {}) }
+      : { title: normalizedTitle, folderMode: 'manual', folderId: destination.folderId, maxFileBytes, ...(pin ? { passcode: pin } : {}) };
+    const snapshot = { key: crypto.randomUUID(), payload: Object.freeze(payload) };
+    setPending(snapshot);
+    void submitSnapshot(snapshot);
+  }
+  function startNewRequest() {
+    if (inFlight.current) return;
+    setPending(null); setCanRetry(false); setRetryAt(0); setWaiting(false); setError('');
+    setFeedback('Yêu cầu cũ có thể đã tạo thư mục hoặc link. Hãy làm mới danh sách và kiểm tra Drive trước khi tạo lại.');
+    // Focus after the disabled payload controls have been unlocked.
+    requestAnimationFrame(() => titleInput.current?.focus());
   }
   async function copy(share: AdminShareDto) {
     const url = new URL(`/s/${encodeURIComponent(share.slug)}`, window.location.origin).href;
@@ -74,17 +127,27 @@ export function AdminDashboard({ api }: AdminDashboardProps) {
     try { await navigator.clipboard.writeText(url); setFeedback(`Đã sao chép link “${share.title}”.`); }
     catch { setCopyFallback(url); setFeedback('Trình duyệt không cho phép sao chép. Chọn và sao chép link bên dưới.'); }
   }
-  return <><div className="dashboard-grid"><section className="shares-section" aria-labelledby="shares-heading"><div className="section-heading"><h2 id="shares-heading">Link chia sẻ</h2><span className="muted">{shares.length} không gian</span></div>
-    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="share-list">{shares.map((share) => <li key={share.id}><div className="share-icon"><Folder aria-hidden="true" /></div><div className="share-detail"><h3>{share.title}</h3><p>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'} · {share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'} · {formatBytes(share.maxFileBytes)} / file</p><code>/s/{share.slug}</code></div><button aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button></li>)}</ul>}
+  return <><div className="dashboard-grid" hidden={activity}><section className="shares-section" aria-labelledby="shares-heading"><div className="section-heading"><div className="share-heading"><h2 id="shares-heading">Link chia sẻ</h2><span className="muted">{shares.length} không gian</span></div><button className="text-button" disabled={loading} onClick={() => setAttempt((old) => old + 1)}><RotateCcw aria-hidden="true" />Làm mới danh sách</button></div>
+    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="share-list">{shares.map((share) => <li className="link" key={share.id}><div className="share-title-row"><h3>{share.title}</h3><div className="share-chips"><span className={`chip ${share.active && !(share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) ? 'ok' : 'bad'}`}>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'}</span><span className="chip">{share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'}</span></div></div><div className="share-url-row"><div className="share-detail"><code className="url">/s/{share.slug}</code><span className="share-limit">{formatBytes(share.maxFileBytes)} / file</span></div><button aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button></div></li>)}</ul>}
     <p role="status" className="feedback">{feedback}</p>{copyFallback && <label>Sao chép thủ công<input readOnly value={copyFallback} onFocus={(event) => event.currentTarget.select()} /></label>}
-    <button className="text-button" disabled={loading} onClick={() => setAttempt((old) => old + 1)}><RotateCcw aria-hidden="true" />Làm mới danh sách</button>
   </section><aside className="create-panel"><p className="eyebrow">THÊM MỘT KHÔNG GIAN</p><h2>Tạo link mới</h2><p className="muted">Chọn nơi lưu. Gửi link. Để cả nhóm góp những khoảnh khắc.</p><form className="stack" onSubmit={create}>
-    <label>Tên link<input required maxLength={200} placeholder="Ví dụ: Hậu trường buổi chụp" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label>Google Drive Folder ID / URL<input required aria-label="Google Drive Folder ID / URL" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="drive.google.com/drive/folders/…" aria-describedby="folder-help" /><small id="folder-help">Thư mục phải thuộc tài khoản Drive đã kết nối.</small></label>
-    <label>Mã PIN <span className="muted">(tùy chọn)</span><input type="password" minLength={4} maxLength={256} autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value)} placeholder="Ít nhất 4 ký tự" /></label>
-    <label>Hạn mức mỗi file (GB)<input type="number" aria-label="Hạn mức mỗi file (GB)" required min="0.01" max="10" step="0.01" value={limit} onChange={(event) => setLimit(event.target.value)} aria-describedby="limit-help" /><small id="limit-help">1 GB = 1 GiB (1.024³ byte). Không phải tổng dung lượng link.</small></label>
-    {error && <p className="notice" role="alert">{error}</p>}<button className="primary" disabled={busy || loading}>{busy ? 'Đang tạo link…' : 'Tạo link chia sẻ'}<Plus aria-hidden="true" /></button>
-  </form></aside></div><AdminInsights api={api} shares={shares} /></>;
+    <label>Tên link<input ref={titleInput} disabled={busy || pending !== null} required maxLength={200} placeholder="Ví dụ: Hậu trường buổi chụp" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+    <fieldset className="share-destination" disabled={busy || pending !== null} aria-describedby="destination-help">
+      <legend>Nơi lưu trên Google Drive</legend>
+      <label className="share-destination-option"><input type="radio" name="folderMode" value="auto" checked={folderMode === 'auto'} onChange={() => setFolderMode('auto')} /><span>Tự tạo thư mục con trong Team Uploads</span></label>
+      <label className="share-destination-option"><input type="radio" name="folderMode" value="manual" checked={folderMode === 'manual'} onChange={() => setFolderMode('manual')} /><span>Nhập Folder ID / URL thủ công</span></label>
+      {folderMode === 'auto' ? <div id="destination-help" className="share-destination-help"><p className="share-folder-preview">Team Uploads / {title.trim().normalize('NFC') || 'Tên link của bạn'}</p><small>Mỗi link mới có thư mục riêng, kể cả khi trùng tên. Thư mục chỉ được tạo khi bạn gửi yêu cầu.</small></div> : <><p id="destination-help" className="muted">Dùng thư mục đã cấp quyền cho ứng dụng.</p><label>Google Drive Folder ID / URL<input required aria-label="Google Drive Folder ID / URL" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="drive.google.com/drive/folders/…" aria-describedby="folder-help" /><small id="folder-help">Thư mục phải thuộc tài khoản Drive đã kết nối và đã cấp quyền drive.file cho ứng dụng.</small></label></>}
+    </fieldset>
+    <label>Mã PIN <span className="muted">(tùy chọn)</span><input disabled={busy || pending !== null} type="password" minLength={4} maxLength={256} autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value)} placeholder="Ít nhất 4 ký tự" /></label>
+    <label>Hạn mức mỗi file (GB)<input disabled={busy || pending !== null} type="number" aria-label="Hạn mức mỗi file (GB)" required min="0.01" max="10" step="0.01" value={limit} onChange={(event) => setLimit(event.target.value)} aria-describedby="limit-help" /><small id="limit-help">1 GB = 1 GiB (1.024³ byte). Không phải tổng dung lượng link.</small></label>
+    {error && <p className="notice" role="alert">{error}</p>}
+    <p role="status" className="share-create-status">{busy ? folderMode === 'auto' ? 'Đang tạo thư mục và link…' : 'Đang tạo link…' : pending && canRetry ? waiting ? 'Vui lòng chờ trước khi thử lại. Thông tin yêu cầu được giữ nguyên.' : 'Có thể thử lại tạo link với cùng thông tin.' : ''}</p>
+    {pending && !busy ? <div className="share-create-recovery">
+      {canRetry && <button type="button" className="primary" disabled={waiting} onClick={() => { if (canRetry && Date.now() >= retryAt) void submitSnapshot(pending); }}>Thử lại tạo link</button>}
+      <p id="share-recovery-help">Yêu cầu cũ có thể đã tạo thư mục hoặc link. Hãy làm mới danh sách và kiểm tra Drive trước khi tạo lại. Tải lại trang sẽ mất khả năng thử lại yêu cầu này.</p>
+      <button type="button" aria-describedby="share-recovery-help" onClick={startNewRequest}>Bắt đầu yêu cầu mới</button>
+    </div> : <button className="primary" disabled={busy || loading}>{busy ? folderMode === 'auto' ? 'Đang tạo thư mục và link…' : 'Đang tạo link…' : 'Tạo link chia sẻ'}<Plus aria-hidden="true" /></button>}
+  </form></aside></div>{activity && <AdminInsights api={api} shares={shares} />}</>;
 }
 
 interface Snapshot<T> { data?: T; loading: boolean; error: boolean }
@@ -138,7 +201,7 @@ function ObservedProgress({ upload, stale }: { upload: AdminMonitoredUploadDto; 
   const observed = upload.observed;
   const percent = Math.min(99, Math.max(0, Math.floor(observed.bytes / Math.max(1, upload.sizeBytes) * 100)));
   const old = stale || observed.freshness === 'stale' || Date.now() - Date.parse(observed.receivedAt) > 10_000;
-  return <div className="admin-observed"><span>{phaseLabels[observed.phase]} · {percent}%</span><progress max={100} value={percent} aria-label={`Tiến trình ${upload.name}`} aria-valuetext={`${percent}% — ước lượng từ trình duyệt${old ? ', tín hiệu cũ' : ''}`} /><small>{old ? '◷ Tín hiệu cũ' : '● Tín hiệu trực tiếp'} · {dateText(observed.receivedAt)}</small><small>Ước lượng từ trình duyệt, chưa xác minh</small></div>;
+  return <div className="admin-observed"><span className={`chip ${observed.phase === 'failed' ? 'bad' : observed.phase === 'uploading' ? 'run' : ''}`}>{phaseLabels[observed.phase]}</span><span className={`chip ${old ? 'warn' : ''}`}>{old ? '◷ Tín hiệu cũ' : '● Tín hiệu trực tiếp'}</span><span className="observed-percent"> · {percent}%</span><progress max={100} value={percent} aria-label={`Tiến trình ${upload.name}`} aria-valuetext={`${percent}% — ước lượng từ trình duyệt${old ? ', tín hiệu cũ' : ''}`} /><small>{dateText(observed.receivedAt)}</small><small>Ước lượng từ trình duyệt, chưa xác minh</small></div>;
 }
 
 function AdminInsights({ api, shares }: { api: ApiClient; shares: AdminShareDto[] }) {
@@ -148,6 +211,12 @@ function AdminInsights({ api, shares }: { api: ApiClient; shares: AdminShareDto[
   const [to, setTo] = useState('');
   const [filterError, setFilterError] = useState('');
   const [expired, setExpired] = useState(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
   const [uploaderCursors, setUploaderCursors] = useState<(string | undefined)[]>([undefined]);
   const [uploadCursors, setUploadCursors] = useState<(string | undefined)[]>([undefined]);
   const [mode, setMode] = useState<'active' | 'terminal'>('active');
@@ -156,10 +225,10 @@ function AdminInsights({ api, shares }: { api: ApiClient; shares: AdminShareDto[
   const loadUploaders = useCallback((signal: AbortSignal) => api.listUploaders({ ...filters, limit: 50, cursor: uploaderCursors.at(-1) }, signal), [api, filters, uploaderCursors]);
   const loadUploads = useCallback((signal: AbortSignal) => api.listAdminUploads({ shareId: filters.shareId, state: mode, limit: 50, cursor: uploadCursors.at(-1) }, signal), [api, filters.shareId, mode, uploadCursors]);
   const loadDrive = useCallback((signal: AbortSignal) => api.getDriveStatus({ shareId: filters.shareId }, signal), [api, filters.shareId]);
-  const analytics = useSnapshot<AnalyticsResponse>(loadAnalytics, 10_000, !expired, unauthorized);
-  const uploaders = useSnapshot<UploadersResponse>(loadUploaders, 10_000, !expired, unauthorized);
-  const uploads = useSnapshot<AdminUploadsResponse>(loadUploads, 2_000, !expired, unauthorized);
-  const drive = useSnapshot<DriveStatusResponse>(loadDrive, 10_000, !expired, unauthorized);
+  const analytics = useSnapshot<AnalyticsResponse>(loadAnalytics, 10_000, !expired && visible, unauthorized);
+  const uploaders = useSnapshot<UploadersResponse>(loadUploaders, 10_000, !expired && visible, unauthorized);
+  const uploads = useSnapshot<AdminUploadsResponse>(loadUploads, 2_000, !expired && visible, unauthorized);
+  const drive = useSnapshot<DriveStatusResponse>(loadDrive, 10_000, !expired && visible, unauthorized);
   function applyFilters(event: FormEvent) {
     event.preventDefault();
     if (Boolean(from) !== Boolean(to) || (from && (!Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to)) || Date.parse(from) >= Date.parse(to)))) {
@@ -173,7 +242,7 @@ function AdminInsights({ api, shares }: { api: ApiClient; shares: AdminShareDto[
   const status = drive.data;
   const driveLabels: Record<DriveStatusResponse['state'], string> = { unknown: 'Chưa xác định', connected: 'Có quyền truy cập thư mục', auth_error: 'Lỗi xác thực Drive', permission_error: 'Không có quyền thư mục', quota_exceeded: 'Đã chạm hạn mức Drive', unavailable: 'Drive tạm không khả dụng' };
   return <div className="admin-insights">
-    <header><p className="eyebrow">GATHER / HOẠT ĐỘNG</p><h2>Tổng quan upload</h2><p className="muted">Số liệu đã được máy chủ xác minh, không phải dung lượng hiện tại trên Drive.</p></header>
+    <header><p className="eyebrow">GATHER / HOẠT ĐỘNG</p><h1>Tổng quan upload</h1><p className="muted">Số liệu đã được máy chủ xác minh, không phải dung lượng hiện tại trên Drive.</p></header>
     {expired ? <p role="alert" className="notice">Phiên Admin đã hết hạn. Đã dừng cập nhật. <a href="/admin">Đăng nhập lại</a></p> : <>
       <form className="admin-filters" onSubmit={applyFilters}>
         <label>Phạm vi link<select value={shareId} onChange={(event) => setShareId(event.target.value)}><option value="">Tất cả link</option>{shares.map((share) => <option key={share.id} value={share.id}>{share.title}</option>)}</select></label>
@@ -182,18 +251,18 @@ function AdminInsights({ api, shares }: { api: ApiClient; shares: AdminShareDto[
         <button type="submit">Áp dụng bộ lọc</button><p className="muted">Thời gian địa phương; bỏ trống cả hai để xem toàn thời gian. Chỉ lọc số liệu đã hoàn tất.</p>
         {filterError && <p role="alert" className="notice">{filterError}</p>}
       </form>
-      <section className="admin-panel" aria-labelledby="analytics-heading"><h3 id="analytics-heading">Upload đã xác minh</h3><SnapshotNotice snapshot={analytics} label="thống kê" />
-        {totals && <><p className="admin-timestamp">Cập nhật: {dateText(totals.generatedAt)} · {totals.scope.from ? 'Khoảng thời gian đã chọn' : 'Toàn thời gian'}</p><dl className="admin-stats">
+      <section className="admin-panel analytics-panel" aria-labelledby="analytics-heading">{totals && <p className="eyebrow analytics-scope">{totals.scope.from ? 'Khoảng thời gian đã chọn' : 'Toàn thời gian'}</p>}<h3 id="analytics-heading">Upload đã xác minh</h3><SnapshotNotice snapshot={analytics} label="thống kê" />
+        {totals && <><p className="admin-timestamp">Cập nhật: {dateText(totals.generatedAt)}</p><dl className="admin-stats">
           {[[gb(totals.completed.bytes), 'Tổng dung lượng'], [count(totals.completed.files), 'Tổng file'], [count(totals.completed.byKind.image), 'Ảnh'], [count(totals.completed.byKind.video), 'Video'], [count(totals.completed.byKind.other), 'File khác'], [count(totals.completed.senderGroups), 'Nhóm người gửi']].map(([value, label]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-        </dl><p className="muted">1 GB = 1.000.000.000 byte. File khác hiện chưa được hỗ trợ upload.</p><p>Hiện tại (không lọc ngày): {count(totals.current.active)} đang xử lý · {count(totals.current.failed)} thất bại · {count(totals.current.expired)} hết hạn · {count(totals.current.cancelled)} đã hủy.</p></>}
+        </dl><p className="analytics-counts">Hiện tại (không lọc ngày): {count(totals.current.active)} đang xử lý · {count(totals.current.failed)} thất bại · {count(totals.current.expired)} hết hạn · {count(totals.current.cancelled)} đã hủy.</p><p className="muted">1 GB = 1.000.000.000 byte. File khác hiện chưa được hỗ trợ upload.</p></>}
       </section>
       <section className="admin-panel" aria-labelledby="uploaders-heading"><h3 id="uploaders-heading">Người upload</h3><p className="muted">Danh tính theo phiên tự khai tên, không phải tài khoản xác thực. Đang xử lý / lỗi là trạng thái hiện tại, không lọc ngày.</p><SnapshotNotice snapshot={uploaders} label="người upload" />
         {uploaders.data && <><p className="admin-timestamp">Cập nhật: {dateText(uploaders.data.generatedAt)}</p><div className="admin-table-scroll" role="region" aria-label="Bảng người upload" tabIndex={0}><table><caption>Người gửi theo bộ lọc — tối đa 50 dòng mỗi trang, không phải tổng toàn hệ thống</caption><thead><tr>{['Người gửi / định danh', 'File đã xác minh', 'Dung lượng', 'Ảnh', 'Video', 'Khác', 'Đang xử lý', 'Lỗi', 'Hoạt động cuối'].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead><tbody>{Array.from(new Map(uploaders.data.uploaders.map((row) => [row.uploaderKey, row])).values()).map((row) => <tr key={row.uploaderKey}><th scope="row">{row.displayName}<code>{row.uploaderKey}</code><small>{row.identityKind === 'legacy_name' ? 'Dữ liệu cũ — nhóm theo tên, có thể gồm nhiều người' : row.identityKind === 'session' ? 'Phiên người gửi' : 'Thành viên cũ'}{row.nameVariantCount > 1 ? ` · ${row.nameVariantCount} tên đã dùng` : ''}</small></th><td>{count(row.completedFiles)}</td><td>{gb(row.completedBytes)}</td><td>{count(row.byKind.image)}</td><td>{count(row.byKind.video)}</td><td>{count(row.byKind.other)}</td><td>{count(row.activeFiles)}</td><td>{count(row.failedFiles)}</td><td>{dateText(row.lastActivityAt)}</td></tr>)}</tbody></table></div>{uploaders.data.uploaders.length === 0 && <p className="empty-state">Chưa có người upload trong phạm vi này.</p>}<Pages name="người upload" cursors={uploaderCursors} next={uploaders.data.nextCursor} onChange={setUploaderCursors} /></>}
       </section>
       <section className="admin-panel" aria-labelledby="monitor-heading"><div className="admin-panel-heading"><h3 id="monitor-heading">Giám sát upload</h3><label>Danh sách upload<select value={mode} onChange={(event) => { setMode(event.target.value as 'active' | 'terminal'); setUploadCursors([undefined]); }}><option value="active">Đang xử lý</option><option value="terminal">Lịch sử kết thúc</option></select></label></div><p className="muted">Cập nhật mỗi 2 giây khi tab hiển thị. Không lọc ngày. Đang xử lý không đồng nghĩa đang truyền dữ liệu.</p><SnapshotNotice snapshot={uploads} label="giám sát" />
-        {uploads.data && <><p className="admin-timestamp">Cập nhật: {dateText(uploads.data.generatedAt)}</p><div className="admin-table-scroll" role="region" aria-label="Bảng giám sát upload" tabIndex={0}><table><caption>{mode === 'active' ? 'Upload đang xử lý' : 'Upload đã kết thúc'} — tối đa 50 dòng mỗi trang</caption><thead><tr>{['File / dung lượng', 'Người gửi / link', 'Máy chủ', 'Tín hiệu trình duyệt'].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead><tbody>{Array.from(new Map(uploads.data.uploads.map((row) => [row.id, row])).values()).map((row) => <tr key={row.id}><th scope="row">{row.name}<small>{formatBytes(row.sizeBytes)}</small></th><td>{row.uploaderName}<code>{row.uploaderKey}</code><small>{shares.find((share) => share.id === row.shareId)?.title ?? row.shareId ?? 'Dữ liệu cũ'}</small></td><td>{serverLabels[row.state]}</td><td><ObservedProgress upload={row} stale={uploads.error} /></td></tr>)}</tbody></table></div>{uploads.data.uploads.length === 0 && <p className="empty-state">{mode === 'active' ? 'Không có upload đang xử lý.' : 'Chưa có lịch sử kết thúc.'}</p>}<Pages name="upload" cursors={uploadCursors} next={uploads.data.nextCursor} onChange={setUploadCursors} /></>}
+        {uploads.data && <><p className="admin-timestamp">Cập nhật: {dateText(uploads.data.generatedAt)}</p><div className="admin-table-scroll" role="region" aria-label="Bảng giám sát upload" tabIndex={0}><table><caption>{mode === 'active' ? 'Upload đang xử lý' : 'Upload đã kết thúc'} — tối đa 50 dòng mỗi trang</caption><thead><tr>{['File / dung lượng', 'Người gửi / link', 'Máy chủ', 'Tín hiệu trình duyệt'].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead><tbody>{Array.from(new Map(uploads.data.uploads.map((row) => [row.id, row])).values()).map((row) => <tr key={row.id}><th scope="row">{row.name}<small>{formatBytes(row.sizeBytes)}</small></th><td>{row.uploaderName}<code>{row.uploaderKey}</code><small>{shares.find((share) => share.id === row.shareId)?.title ?? row.shareId ?? 'Dữ liệu cũ'}</small></td><td><span className={`chip ${row.state === 'completed' ? 'ok' : ['failed', 'expired', 'retryable_error'].includes(row.state) ? 'bad' : row.state === 'ready' ? 'run' : ''}`}>{serverLabels[row.state]}</span></td><td><ObservedProgress upload={row} stale={uploads.error} /></td></tr>)}</tbody></table></div>{uploads.data.uploads.length === 0 && <p className="empty-state">{mode === 'active' ? 'Không có upload đang xử lý.' : 'Chưa có lịch sử kết thúc.'}</p>}<Pages name="upload" cursors={uploadCursors} next={uploads.data.nextCursor} onChange={setUploadCursors} /></>}
       </section>
-      <section className="admin-panel" aria-labelledby="drive-heading"><h3 id="drive-heading">Trạng thái bộ nhớ Drive</h3><SnapshotNotice snapshot={drive} label="Drive" />{status && <><p className="admin-drive-state">{status.stale || drive.error || status.state !== 'connected' ? '◷' : '✓'} {driveLabels[status.state]}{status.stale || drive.error ? ' · Dữ liệu cũ / chưa được kiểm tra gần đây' : ''}</p><dl className="admin-drive-details"><div><dt>Phạm vi kiểm tra</dt><dd>{status.scope === 'default' ? 'Thư mục mặc định (không phải mọi link)' : shares.find((share) => share.id === status.shareId)?.title ?? status.shareId}</dd></div><div><dt>Kiểm tra lần cuối</dt><dd>{dateText(status.checkedAt)}</dd></div><div><dt>Thành công lần cuối</dt><dd>{dateText(status.lastSuccessAt)}</dd></div></dl></>}<p className="muted">Dung lượng đã dùng / còn lại: chưa biết. Không có dữ liệu quota, không có nghĩa là không giới hạn. Kiểm tra quyền thư mục không bảo đảm upload tiếp theo thành công.</p></section>
+      <section className="admin-panel" aria-labelledby="drive-heading"><h3 id="drive-heading">Trạng thái bộ nhớ Drive</h3><SnapshotNotice snapshot={drive} label="Drive" />{status && <><p className={`admin-drive-state chip ${status.state === 'connected' && !status.stale && !drive.error ? 'ok' : 'warn'}`}>{status.stale || drive.error || status.state !== 'connected' ? '◷' : '✓'} {driveLabels[status.state]}{status.stale || drive.error ? ' · Dữ liệu cũ / chưa được kiểm tra gần đây' : ''}</p><dl className="admin-drive-details"><div><dt>Phạm vi kiểm tra</dt><dd>{status.scope === 'default' ? 'Thư mục mặc định (không phải mọi link)' : shares.find((share) => share.id === status.shareId)?.title ?? status.shareId}</dd></div><div><dt>Kiểm tra lần cuối</dt><dd>{dateText(status.checkedAt)}</dd></div><div><dt>Thành công lần cuối</dt><dd>{dateText(status.lastSuccessAt)}</dd></div></dl></>}<p className="muted">Dung lượng đã dùng / còn lại: chưa biết. Không có dữ liệu quota, không có nghĩa là không giới hạn. Kiểm tra quyền thư mục không bảo đảm upload tiếp theo thành công.</p></section>
     </>}
   </div>;
 }

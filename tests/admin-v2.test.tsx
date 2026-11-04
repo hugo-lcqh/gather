@@ -24,7 +24,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('admin v2 analytics and monitoring', () => {
   it('uses server totals, distinguishes same-name sessions and labels unknown quota honestly', async () => {
-    const api = fixture(); render(<AdminDashboard api={api} />); await flush();
+    const api = fixture(); render(<AdminDashboard api={api} activity />); await flush();
     expect(screen.getByText('2,5 GB')).toBeInTheDocument();
     expect(screen.getByText('1.234')).toBeInTheDocument();
     expect(screen.getByText('1.200')).toBeInTheDocument();
@@ -40,7 +40,7 @@ describe('admin v2 analytics and monitoring', () => {
   });
 
   it('paginates and deduplicates uploader keys, resets cursors and aborts old filters', async () => {
-    const api = fixture(); render(<AdminDashboard api={api} />); await flush();
+    const api = fixture(); render(<AdminDashboard api={api} activity />); await flush();
     const oldSignal = vi.mocked(api.getAnalytics).mock.calls[0][1];
     vi.mocked(api.listUploaders).mockResolvedValue({ generatedAt: now, uploaders: [sender('session:c'), sender('session:c')], nextCursor: null });
     fireEvent.click(screen.getByRole('button', { name: 'Trang sau người upload' })); await flush();
@@ -56,7 +56,7 @@ describe('admin v2 analytics and monitoring', () => {
   });
 
   it('validates date pairs and only applies dates to completed analytics and uploaders', async () => {
-    const api = fixture(); render(<AdminDashboard api={api} />); await flush();
+    const api = fixture(); render(<AdminDashboard api={api} activity />); await flush();
     fireEvent.change(screen.getByLabelText('Hoàn tất từ'), { target: { value: '2026-11-01T10:00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Áp dụng bộ lọc' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Chọn đủ thời gian');
@@ -70,12 +70,14 @@ describe('admin v2 analytics and monitoring', () => {
   it('renders null, stale and observed phases with a 99% cap and polls completed rows away', async () => {
     const api = fixture();
     vi.mocked(api.listAdminUploads).mockResolvedValueOnce({ generatedAt: now, uploads: [upload('none', null), upload('live', { bytes: 100, phase: 'verifying', receivedAt: now, freshness: 'live' }), upload('old', { bytes: 20, phase: 'paused', receivedAt: now, freshness: 'stale' }), upload('retry', { bytes: 30, phase: 'retrying', receivedAt: now, freshness: 'live' })], nextCursor: 'more' });
-    render(<AdminDashboard api={api} />); await flush();
+    render(<AdminDashboard api={api} activity />); await flush();
     expect(screen.getByText('Chưa có tín hiệu')).toBeInTheDocument();
     expect(screen.getByRole('progressbar', { name: 'Tiến trình live.jpg' })).toHaveAttribute('value', '99');
     expect(screen.getByText(/◷ Tín hiệu cũ/)).toBeInTheDocument();
-    expect(screen.getByText('Tạm dừng · 20%')).toBeInTheDocument();
-    expect(screen.getByText('Đang thử lại · 30%')).toBeInTheDocument();
+    expect(screen.getByText('Tạm dừng')).toBeInTheDocument();
+    expect(screen.getByText('· 20%')).toBeInTheDocument();
+    expect(screen.getByText('Đang thử lại')).toBeInTheDocument();
+    expect(screen.getByText('· 30%')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Trang sau upload' })).toBeEnabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(screen.queryByText('live.jpg')).not.toBeInTheDocument();
@@ -89,7 +91,7 @@ describe('admin v2 analytics and monitoring', () => {
   it('paginates live uploads and resets to the first page when switching to history', async () => {
     const api = fixture();
     vi.mocked(api.listAdminUploads).mockResolvedValueOnce({ generatedAt: now, uploads: [upload('first', null)], nextCursor: 'uploads-page2' });
-    render(<AdminDashboard api={api} />); await flush();
+    render(<AdminDashboard api={api} activity />); await flush();
     fireEvent.click(screen.getByRole('button', { name: 'Trang sau upload' })); await flush();
     expect(api.listAdminUploads).toHaveBeenLastCalledWith({ shareId: undefined, state: 'active', limit: 50, cursor: 'uploads-page2' }, expect.any(AbortSignal));
     expect(screen.getByRole('button', { name: 'Trang trước upload' })).toBeEnabled();
@@ -103,7 +105,7 @@ describe('admin v2 analytics and monitoring', () => {
     vi.mocked(api.getAnalytics).mockRejectedValueOnce(new Error('internal detail'));
     vi.mocked(api.listUploaders).mockResolvedValue({ generatedAt: now, uploaders: [], nextCursor: null });
     vi.mocked(api.getDriveStatus).mockResolvedValue({ generatedAt: now, scope: 'default', shareId: null, state: 'connected', checkedAt: '2026-11-04T09:00:00Z', lastSuccessAt: '2026-11-04T09:00:00Z', stale: true, errorCode: null });
-    render(<AdminDashboard api={api} />); await flush();
+    render(<AdminDashboard api={api} activity />); await flush();
     expect(screen.getByText(/Chưa tải được dữ liệu/)).toBeInTheDocument();
     expect(screen.queryByText('0 GB')).not.toBeInTheDocument();
     expect(screen.getByText('Chưa có người upload trong phạm vi này.')).toBeInTheDocument();
@@ -113,7 +115,7 @@ describe('admin v2 analytics and monitoring', () => {
   });
 
   it('retains stale totals on refresh error and supports manual retry', async () => {
-    const api = fixture(); render(<AdminDashboard api={api} />); await flush();
+    const api = fixture(); render(<AdminDashboard api={api} activity />); await flush();
     vi.mocked(api.getAnalytics).mockRejectedValueOnce(new Error('private capability'));
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(screen.getByText('2,5 GB')).toBeInTheDocument();
@@ -126,7 +128,7 @@ describe('admin v2 analytics and monitoring', () => {
   it('never overlaps slow requests, ignores obsolete responses and aborts on unmount', async () => {
     const api = fixture(); let resolve!: (value: AnalyticsResponse) => void;
     vi.mocked(api.getAnalytics).mockImplementationOnce(() => new Promise((yes) => { resolve = yes; }));
-    const view = render(<AdminDashboard api={api} />); await flush();
+    const view = render(<AdminDashboard api={api} activity />); await flush();
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(api.getAnalytics).toHaveBeenCalledOnce();
     const firstSignal = vi.mocked(api.getAnalytics).mock.calls[0][1];
@@ -143,7 +145,7 @@ describe('admin v2 analytics and monitoring', () => {
 
   it('stops every polling stream on 401 and offers login', async () => {
     const api = fixture(); vi.mocked(api.listAdminUploads).mockRejectedValue(new ApiError('AUTH_REQUIRED', 401, false));
-    render(<AdminDashboard api={api} />); await flush();
+    render(<AdminDashboard api={api} activity />); await flush();
     expect(screen.getByRole('alert')).toHaveTextContent('Phiên Admin đã hết hạn');
     expect(screen.getByRole('link', { name: 'Đăng nhập lại' })).toHaveAttribute('href', '/admin');
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -152,15 +154,30 @@ describe('admin v2 analytics and monitoring', () => {
     expect(vi.mocked(api.getDriveStatus).mock.calls[0][1]?.aborted).toBe(true);
   });
 
-  it('slows polling in hidden tabs and displays scoped Drive errors without a quota meter', async () => {
-    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  it('stops polling in hidden tabs and resumes visible scoped Drive checks', async () => {
     const api = fixture(); vi.mocked(api.getDriveStatus).mockResolvedValue({ generatedAt: now, scope: 'share', shareId: 'share-1', state: 'quota_exceeded', checkedAt: now, lastSuccessAt: null, stale: false, errorCode: 'DRIVE_QUOTA_EXCEEDED' });
-    render(<AdminDashboard api={api} />); await flush();
+    render(<AdminDashboard api={api} activity />); await flush();
     expect(screen.getByText(/Đã chạm hạn mức Drive/)).toBeInTheDocument();
     expect(screen.queryByRole('meter')).not.toBeInTheDocument();
-    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(api.listAdminUploads).toHaveBeenCalledOnce();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    fireEvent(document, new Event('visibilitychange')); await flush();
     expect(api.listAdminUploads).toHaveBeenCalledTimes(2);
+  });
+
+  it('only polls activity and aborts every stream when returning to links', async () => {
+    const api = fixture(); const view = render(<AdminDashboard api={api} />); await flush();
+    expect(api.getAnalytics).not.toHaveBeenCalled();
+    view.rerender(<AdminDashboard api={api} activity />); await flush();
+    expect(api.getAnalytics).toHaveBeenCalledOnce();
+    const signal = vi.mocked(api.getAnalytics).mock.calls[0][1];
+    view.rerender(<AdminDashboard api={api} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(api.getAnalytics).toHaveBeenCalledOnce();
+    expect(api.listAdminUploads).toHaveBeenCalledOnce();
   });
 });

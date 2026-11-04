@@ -3,6 +3,24 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+// Always run the packaging contract, even when Docker smoke tests are not enabled.
+describe('Docker runtime migration packaging', () => {
+  const dockerfile = readFileSync(resolve('Dockerfile'), 'utf8');
+  const runtime = dockerfile.split(/^FROM[^\r\n]+\s+AS\s+runtime\s*$/imu)[1] ?? '';
+  const instructions = runtime.split(/\r?\n/u).map((line) => line.trim());
+
+  it.each(['schema.sql', 'schema-v2.sql', 'schema-v3.sql'])('copies %s into the bundled-server SQL fallback directory', (file) => {
+    expect(instructions).toContain(`COPY --from=build /app/server/${file} ./server/${file}`);
+    expect(readFileSync(resolve('server', file), 'utf8').trim()).not.toBe('');
+  });
+
+  it('keeps the bundle working directory and non-root runtime user', () => {
+    expect(instructions).toContain('WORKDIR /app');
+    expect(instructions).toContain('CMD ["node", "--enable-source-maps", "dist/server/main.js"]');
+    expect(instructions.filter((line) => /^USER\s/iu.test(line)).at(-1)).toMatch(/^USER\s+(?:1000:1000|node(?::node)?)$/u);
+  });
+});
+
 // Explicit opt-in: build the local image first. Every container has --network none,
 // fixture-only configuration and no published ports or production data mounts.
 // Host bind mounts are not required by this smoke test: exercise dotenv file loading
@@ -84,12 +102,28 @@ describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('built Docker image (offli
     expect(logs).not.toContain('offline-fixture-admin-password');
     const probe = spawnSync('docker', ['exec', name, 'node', '--input-type=module', '-e', `
       import assert from 'node:assert/strict';
-      import { statSync } from 'node:fs';
+      import { existsSync, readFileSync, statSync } from 'node:fs';
+      import Database from 'better-sqlite3';
       assert.equal(process.getuid(), 1000);
+      assert.equal(process.cwd(), '/app');
+      for (const file of ['schema.sql', 'schema-v2.sql', 'schema-v3.sql']) {
+        assert.ok(readFileSync('/app/server/' + file, 'utf8').trim().length > 0);
+        // No SQL next to the bundle: startup must use db.ts's server/ fallback.
+        assert.equal(existsSync('/app/dist/server/' + file), false);
+      }
       assert.equal((await fetch('http://127.0.0.1:3000/health/live')).status, 200);
       assert.equal((await fetch('http://127.0.0.1:3000/health/ready')).status, 503);
       assert.ok(statSync('/app/data/uploader.sqlite').size > 0);
       assert.equal(statSync('/app/data/uploader.sqlite').mode & 0o077, 0);
+      const database = new Database('/app/data/uploader.sqlite', { readonly: true, fileMustExist: true });
+      try {
+        assert.deepEqual(database.prepare('SELECT version FROM schema_migrations ORDER BY version').all(), [
+          { version: 1 }, { version: 2 }, { version: 3 },
+        ]);
+        assert.ok(database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'share_creation_requests'").get());
+      } finally {
+        database.close();
+      }
       console.log('offline image checks passed');
     `], { encoding: 'utf8', timeout: 10_000 });
     expect(probe.status, probe.stderr).toBe(0);

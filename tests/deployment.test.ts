@@ -318,7 +318,7 @@ describe('deployment and containerization contracts', () => {
         expect(restored.connection.pragma('foreign_key_check')).toEqual([]);
         expect(restored.getShare('backup-share')?.title).toBe('Offline fixture');
         expect(restored.getUpload('backup-upload')?.share_id).toBe('backup-share');
-        expect(restored.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+        expect(restored.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
       } finally { restored.close(); }
 
       const next = runDocumentedScript(backupScript, sourcePath, backupRoot);

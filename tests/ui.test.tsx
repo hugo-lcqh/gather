@@ -94,7 +94,7 @@ describe('member upload view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục portrait.jpg' }));
     expect(screen.getByRole('button', { name: 'Tạm dừng portrait.jpg' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Hủy portrait.jpg' }));
-    expect(screen.getByText('Đang đối soát yêu cầu hủy · 0%')).toBeInTheDocument();
+    expect(screen.getByText('Đang đối soát yêu cầu hủy')).toBeInTheDocument();
     view.unmount();
     expect(dispose).toHaveBeenCalledOnce();
     const urls = vi.mocked(URL.createObjectURL).mock.results.map((result) => result.value);
@@ -162,12 +162,15 @@ describe('admin dashboard', () => {
     render(<App api={api} path="/admin" />); await loginAdmin();
     fireEvent.click(await screen.findByRole('button', { name: 'Sao chép link Studio tháng mười' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/s/studio`));
+    expect(screen.getByRole('radio', { name: 'Tự tạo thư mục con trong Team Uploads' })).toBeChecked();
+    expect(screen.queryByLabelText('Google Drive Folder ID / URL')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'Nhập Folder ID / URL thủ công' }));
     fireEvent.change(screen.getByLabelText('Tên link'), { target: { value: 'Buổi chụp mới' } });
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: 'https://drive.google.com/drive/folders/folder_new?usp=sharing' } });
     fireEvent.change(screen.getByLabelText(/Mã PIN/u), { target: { value: '5678' } });
     fireEvent.change(screen.getByLabelText('Hạn mức mỗi file (GB)'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tạo link chia sẻ' }));
-    await waitFor(() => expect(api.createShare).toHaveBeenCalledWith({ title: 'Buổi chụp mới', folderId: 'folder_new', maxFileBytes: 2 * 1024 ** 3, passcode: '5678' }));
+    await waitFor(() => expect(api.createShare).toHaveBeenCalledWith({ title: 'Buổi chụp mới', folderMode: 'manual', folderId: 'folder_new', maxFileBytes: 2 * 1024 ** 3, passcode: '5678' }, expect.any(String)));
     expect(await screen.findByRole('heading', { name: 'Buổi chụp mới' })).toBeInTheDocument();
     expect(screen.getByLabelText(/Mã PIN/u)).toHaveValue('');
     fireEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
@@ -180,6 +183,7 @@ describe('admin dashboard', () => {
     render(<App api={api} path="/admin" />); await loginAdmin();
     fireEvent.click(await screen.findByRole('button', { name: 'Sao chép link Studio tháng mười' }));
     expect(await screen.findByLabelText('Sao chép thủ công')).toHaveValue(`${window.location.origin}/s/studio`);
+    fireEvent.click(screen.getByRole('radio', { name: 'Nhập Folder ID / URL thủ công' }));
     fireEvent.change(screen.getByLabelText('Tên link'), { target: { value: 'New' } });
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: 'https://evil.example/folder' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tạo link chia sẻ' }));
@@ -245,7 +249,7 @@ describe('extracted view boundaries', () => {
     expect(id).toBe('upload-1');
     expect(body).toEqual({ sequence: 1, observedBytes: 11, phase: 'verifying' });
     expect(signal?.aborted).toBe(false);
-    fireEvent.change(screen.getByLabelText('Giao diện'), { target: { value: 'dark' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tối' }));
     expect(factory).toHaveBeenCalledOnce();
     expect(api.createMemberUpload).toHaveBeenCalledOnce();
     expect(api.reportUploadProgress).toHaveBeenCalledOnce();
@@ -277,19 +281,19 @@ describe('theme and folder parsing', () => {
   it('defaults to system and persists only the chosen theme', () => {
     const { container } = render(<App path="/" />);
     expect(container.querySelector('.app')).toHaveAttribute('data-theme', 'system');
-    fireEvent.change(screen.getByLabelText('Giao diện'), { target: { value: 'dark' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tối' }));
     expect(container.querySelector('.app')).toHaveAttribute('data-theme', 'dark');
     expect(localStorage.getItem('team-drive-theme')).toBe('dark');
     expect(localStorage.length).toBe(1);
-    fireEvent.change(screen.getByLabelText('Giao diện'), { target: { value: 'light' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sáng' }));
     expect(container.querySelector('.app')).toHaveAttribute('data-theme', 'light');
   });
   it('survives denied local storage', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied'); });
     render(<App path="/" />);
-    fireEvent.change(screen.getByLabelText('Giao diện'), { target: { value: 'dark' } });
-    expect(screen.getByLabelText('Giao diện')).toHaveValue('dark');
+    fireEvent.click(screen.getByRole('button', { name: 'Tối' }));
+    expect(screen.getByRole('button', { name: 'Tối' })).toHaveAttribute('aria-pressed', 'true');
   });
   it('accepts IDs and official folder URLs only', () => {
     expect(parseDriveFolder(' folder_123 ')).toBe('folder_123');

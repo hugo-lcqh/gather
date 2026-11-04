@@ -6,13 +6,13 @@
 
 ### Giới thiệu
 
-**gdrive-team-uploader** là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin tạo link nhận file động, chọn **Google Drive Folder ID** riêng cho từng link và có thể đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
+**gdrive-team-uploader** là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin nhập tên chiến dịch để tạo link; mặc định app **tự tạo một thư mục con riêng** trong parent đã cấu hình (nhãn UI “Team Uploads”), không cần dán Folder ID cho mỗi link. Vẫn có tùy chọn nhập Folder ID/URL thủ công và đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
 
 Ứng dụng dùng **Google Drive Resumable Upload trực tiếp từ browser đến Drive**. Backend xác thực, cấp phiên upload và xác minh kết quả; dữ liệu file không đi qua server ứng dụng. Cách này tránh biến server thành nút nghẽn băng thông truyền file, nhưng vẫn chịu giới hạn API, dung lượng Google Drive và tài nguyên xử lý metadata.
 
 ### Tính năng và phạm vi
 
-- Trang Admin tại `/admin`: đăng nhập bằng mật khẩu quản trị, tạo và sao chép link `/s/<slug>` với tên link, Folder ID hoặc URL thư mục, PIN tùy chọn và hạn mức mỗi file.
+- Trang Admin tại `/admin`: đăng nhập bằng mật khẩu quản trị, tạo và sao chép link `/s/<slug>` với tên link, thư mục con tự động hoặc Folder ID/URL thủ công, PIN tùy chọn và hạn mức mỗi file. Mỗi yêu cầu auto mới có folder riêng dù trùng tên.
 - Người gửi kéo/thả hoặc chọn nhiều ảnh/video, xem tiến trình, tạm dừng, tiếp tục, thử lại hoặc hủy upload trong tab hiện tại.
 - Tối đa **50 file mỗi lần chọn**, tối đa **10 GiB mỗi file**; Admin có thể đặt mức thấp hơn cho từng link. Giao diện ghi “GB” nhưng tính theo GiB (`1.024³` byte).
 - MIME được chấp nhận: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM và Matroska/MKV. Đây không phải dịch vụ nhận mọi loại file.
@@ -60,7 +60,7 @@ SESSION_PEPPER=<independent-random-secret-at-least-32-bytes>
 - `UPLOAD_URL_ENCRYPTION_KEY`: khóa đúng 32 byte, mã hóa thành 64 ký tự hex hoặc base64 chuẩn của 32 byte. Dùng để mã hóa URL phiên upload trong SQLite.
 - `SESSION_PEPPER`: bí mật độc lập, tối thiểu 32 byte. Không dùng lại encryption key hoặc mật khẩu Admin.
 - `DATABASE_PATH`: đường dẫn SQLite persistent; runtime không chấp nhận `:memory:`.
-- `DRIVE_FOLDER_ID` vẫn bắt buộc cho kiểm tra cấu hình/readiness của server. Thư mục nhận file của **mỗi link** được Admin chọn riêng khi tạo link và cũng được kiểm tra quyền truy cập. Biến này không tự điền form Admin; đổi env không chuyển đích của link đã tạo.
+- `DRIVE_FOLDER_ID` bắt buộc: **parent cho auto-create và folder kiểm tra readiness**. Backend tạo một child trực tiếp cho mỗi auto request mới; “Team Uploads” chỉ là nhãn UI, không tìm folder theo tên. Parent và folder manual đều phải thuộc chủ OAuth, được cùng app cấp quyền `drive.file`, chưa xóa và có quyền thêm file. Đổi env/restart chỉ đổi parent cho request mới; link cũ và pending request giữ destination/parent đã lưu.
 - `PORT` là tùy chọn, mặc định `3000`. `UPLOADER_INSTANCE_ID` là tùy chọn, mặc định `team-uploader`; giữ ID này ổn định cho cùng deployment.
 
 Để tạo encryption key và session pepper, chạy lệnh sau **hai lần**, lưu hai kết quả khác nhau vào hai biến tương ứng:
@@ -79,7 +79,7 @@ Làm theo [hướng dẫn thiết lập Google API/OAuth](docs/google-setup.md).
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
 ```
 
-Helper mở browser, dùng callback loopback với PKCE/state, tạo folder bằng chính app rồi kiểm tra ownership/quyền ghi. Nó ghi `.env.google-setup` (ignored, quyền `0600`) gồm ba giá trị OAuth và `DRIVE_FOLDER_ID`, không in token và không ghi đè output có sẵn. Nhập các giá trị vào `.env`/runtime secret store bằng editor riêng tư; runtime không tự nạp file setup. Nếu output đã tồn tại hoặc kết quả tạo folder chưa chắc chắn, kiểm tra/cất output và Drive trước khi chạy lại; không retry create mù.
+Helper mở browser, dùng callback loopback với PKCE/state, tạo **parent dùng chung cho các chiến dịch auto** bằng chính app rồi kiểm tra ownership/quyền ghi; không chạy lại helper cho mỗi link. Nó ghi `.env.google-setup` (ignored, quyền `0600`) gồm ba giá trị OAuth và `DRIVE_FOLDER_ID`, không in token và không ghi đè output có sẵn. Nhập các giá trị vào `.env`/runtime secret store bằng editor riêng tư; runtime không tự nạp file setup. Nếu output đã tồn tại hoặc kết quả tạo folder chưa chắc chắn, kiểm tra/cất output và Drive trước khi chạy lại; không retry create mù.
 
 Với scope `drive.file`, biết Folder ID hoặc mở URL Drive **không cấp quyền**. Chế độ `--folder-id "<owned-and-app-authorized-folder-id>"` thay cho hai cờ tạo mới chỉ kiểm tra folder đã thuộc chủ OAuth và được **cùng app** cấp quyền; không cấp quyền mới. Repo chưa có Google Picker: nếu bắt buộc dùng folder cũ ngoài quyền app, dừng để duyệt task Picker riêng, không mở rộng scope. Web client/OAuth Playground là luồng thủ công khác, không thay JSON Desktop cho helper; xem hướng dẫn chi tiết.
 
@@ -89,7 +89,7 @@ Sau khi merge và hoàn thiện cấu hình, chạy kiểm tra chỉ đọc:
 npx tsx tools/google-bootstrap.ts
 ```
 
-Lệnh này kiểm tra quyền sở hữu và khả năng thêm file vào thư mục; không thực hiện OAuth consent, không tạo file và **không chứng minh upload trực tiếp từ browser qua CORS đã hoạt động**. Cần browser/live gate được duyệt từ `APP_ORIGIN` trước rollout. OAuth app loại External ở trạng thái Testing có thể cấp refresh token hết hạn sau 7 ngày; Internal/Production cũng không bảo đảm token vĩnh viễn. Xem tài liệu Google setup và chính sách publishing/verification hiện hành trước khi dùng lâu dài.
+Lệnh này kiểm tra quyền sở hữu và khả năng thêm file vào parent; không thực hiện OAuth consent, không tạo folder/file và **không chứng minh auto-create với ID cấp trước hoặc upload browser/CORS hoạt động**. Trước rollout cần owner phê duyệt live gate từ `APP_ORIGIN`: auto link/replay cùng key, child đúng parent/owner, không thêm quyền `anyone`, manual folder và upload thật. Không có phê duyệt thì báo “live gate not run”, không rollout tự động; không cleanup Drive nếu chưa duyệt. Xem [gate chi tiết](docs/operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật). OAuth app loại External ở trạng thái Testing có thể cấp refresh token hết hạn sau 7 ngày; Internal/Production cũng không bảo đảm token vĩnh viễn. Xem tài liệu Google setup và chính sách publishing/verification hiện hành trước khi dùng lâu dài.
 
 ### Chạy ứng dụng
 
@@ -144,13 +144,16 @@ cloudflared tunnel --url http://127.0.0.1:3000
 ### Cách sử dụng
 
 1. Mở `/admin`, đăng nhập bằng `ADMIN_PASSWORD`.
-2. Trong **Tạo link mới**, nhập tên và trường **Google Drive Folder ID / URL**: ID từ helper hoặc URL `https://drive.google.com/drive/folders/<authorized-folder-id>` của folder **thuộc chủ OAuth và đã được cùng app cấp quyền**. Nhập PIN tùy chọn (ít nhất 4 ký tự), hạn mức mỗi file rồi chọn **Tạo link chia sẻ**; server kiểm tra quyền folder trước khi tạo. Folder ID không phải permission, người gửi không được chọn đích.
+2. Trong **Tạo link mới**, giữ mặc định **Tự tạo thư mục con trong Team Uploads**, nhập tên, PIN tùy chọn (ít nhất 4 ký tự) và hạn mức mỗi file, rồi chọn **Tạo link chia sẻ**. Backend tạo/xác minh child trước khi công bố link; không cần Folder ID. Nếu dùng đích có sẵn, chọn **Nhập Folder ID / URL thủ công** và điền **Google Drive Folder ID / URL** của folder thuộc chủ OAuth, đã được cùng app cấp quyền. Manual không tạo folder hay fallback sang auto khi ID sai; Folder ID không phải permission, người gửi không được chọn đích.
 3. Sao chép link `/s/<slug>` và gửi cho nhóm. Nếu dùng PIN, gửi PIN cho đúng người nhận.
 4. Người gửi mở link, nhập tên/PIN, chọn ảnh hoặc video và giữ tab mở đến khi trạng thái xác nhận đã lưu vào Drive.
 
 **Lưu ý vận hành:**
 
 - PIN là tùy chọn. Bất kỳ ai có link không có PIN đều có thể vào gửi file; chỉ chia sẻ link cho người được phép.
+- Đổi tên share không rename folder; deactivate/xóa share không xóa folder/file Drive. Share có lịch sử upload không xóa được; dùng deactivate. Không đổi destination của share qua cập nhật.
+- Tạo link lỗi retryable: giữ tab, chờ nút **Thử lại tạo link** để gửi lại cùng key/payload/PIN. Folder có thể đã tồn tại khi request còn pending; backend phục hồi bằng saved ID, không tạo ID mới/xóa bù. Trước **Bắt đầu yêu cầu mới** hoặc sau reload (mất key UI), làm mới danh sách và kiểm Drive, không tạo lại mù hay xóa pending record. Không có tự recovery pending bằng timer; xem [runbook](docs/operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery).
+- Lần mở DB đầu tiên áp dụng migration 3 additive; backup trước rollout. Binary cũ schema 1/2 không đọc DB v3: rollback cần forward fix hoặc restore pre-migration backup được duyệt, mất write sau snapshot và không rollback Drive. Không drop bảng/idempotency records để downgrade.
 - Tạm dừng/tiếp tục chỉ trong tab hiện tại; tải lại hoặc đóng tab không khôi phục hàng đợi/file đã chọn.
 - Hủy dừng upload trong tab, nhưng không bảo đảm thu hồi ngay URL phiên Google đã cấp.
 - URL phiên upload là bí mật có khả năng cấp quyền upload; không chia sẻ hoặc ghi log URL này.
@@ -175,13 +178,13 @@ Các kiểm tra tự động trên không thay thế kiểm tra Google Drive/COR
 
 ### Overview
 
-**gdrive-team-uploader** is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin creates dynamic upload links, chooses a separate **Google Drive Folder ID** for each link, and can protect it with a **PIN**. Senders open the link, enter their name and the PIN if required, and upload without signing in to Google.
+**gdrive-team-uploader** is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin enters a campaign title to create a link; by default, the app **creates a separate child folder** under the configured parent (UI label “Team Uploads”), without pasting a Folder ID for every link. Manual Folder ID/URL entry and optional **PIN** protection remain available. Senders open the link, enter their name and the PIN if required, and upload without signing in to Google.
 
 File bytes use **Google Drive Resumable Upload directly from the browser to Drive**. The backend authenticates users, issues upload sessions, and verifies completion; it does not proxy file content. This avoids making the application server a file-transfer bandwidth bottleneck, but Google API/storage limits and metadata-processing capacity still apply.
 
 ### Features and scope
 
-- Admin page at `/admin`: sign in with the admin password, create and copy `/s/<slug>` links with a title, Folder ID or folder URL, optional PIN, and per-file size limit.
+- Admin page at `/admin`: sign in with the admin password, create and copy `/s/<slug>` links with a title, an automatic child folder or manual Folder ID/URL, optional PIN, and per-file size limit. Each new auto request gets a separate folder, even with the same title.
 - Senders can drag and drop or select multiple photos/videos, view progress, pause, resume, retry, or cancel uploads in the current tab.
 - Up to **50 files per selection** and **10 GiB per file**; Admins can set a lower per-link limit. The UI labels this “GB” but calculates GiB (`1,024³` bytes).
 - Accepted MIME types: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM, and Matroska/MKV. Arbitrary file types are not supported.
@@ -229,7 +232,7 @@ SESSION_PEPPER=<independent-random-secret-at-least-32-bytes>
 - `UPLOAD_URL_ENCRYPTION_KEY`: exactly 32 bytes, encoded as 64 hex characters or canonical base64 for 32 bytes. It encrypts session upload URLs in SQLite.
 - `SESSION_PEPPER`: an independent secret of at least 32 bytes. Do not reuse the encryption key or admin password.
 - `DATABASE_PATH`: a persistent SQLite file path; runtime rejects `:memory:`.
-- `DRIVE_FOLDER_ID` remains required for server configuration/readiness checks. The destination folder for **each link** is selected separately by the Admin and is also checked for access. It does not prefill the Admin form; changing the environment does not retarget existing links.
+- `DRIVE_FOLDER_ID` is required as the **auto-create parent and readiness folder**. The backend creates one direct child for each new auto request; “Team Uploads” is only a UI label, not a folder-name lookup. Both the parent and manual destinations must be OAuth-owner My Drive folders, same-app-authorized under `drive.file`, non-trashed, and writable. Changing it and restarting affects only new requests; existing links and pending requests retain their saved destination/parent.
 - `PORT` is optional and defaults to `3000`. `UPLOADER_INSTANCE_ID` is optional and defaults to `team-uploader`; keep it stable for the same deployment.
 
 Run this command **twice** and save the two different results as the encryption key and session pepper respectively:
@@ -248,7 +251,7 @@ Follow the [Google API/OAuth setup guide](docs/google-setup.md). Create a **Desk
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
 ```
 
-The helper opens a browser, uses a loopback callback with PKCE/state, creates the folder through this app, and checks ownership/write access. It writes `.env.google-setup` (ignored, mode `0600`) with the three OAuth values and `DRIVE_FOLDER_ID`, without printing tokens or overwriting existing output. Merge these into `.env`/runtime secrets in a private editor; the runtime does not automatically load the setup file. If output exists or folder creation is uncertain, inspect/archive output and review Drive before rerunning; never blindly retry creation.
+The helper opens a browser, uses a loopback callback with PKCE/state, creates the **parent for auto campaigns** through this app, and checks ownership/write access; do not rerun it for every link. It writes `.env.google-setup` (ignored, mode `0600`) with the three OAuth values and `DRIVE_FOLDER_ID`, without printing tokens or overwriting existing output. Merge these into `.env`/runtime secrets in a private editor; the runtime does not automatically load the setup file. If output exists or folder creation is uncertain, inspect/archive output and review Drive before rerunning; never blindly retry creation.
 
 With `drive.file`, knowing a Folder ID or opening a Drive URL **does not grant access**. Replacing the two creation flags with `--folder-id "<owned-and-app-authorized-folder-id>"` only checks an already-owned, **same-app-authorized** folder; it does not grant new access. This repo has no Google Picker flow: if an old folder outside app access is required, stop for a separate approved Picker task rather than widening the scope. Web client/OAuth Playground is a different manual flow, not a replacement for Desktop JSON in the helper; see the detailed guide.
 
@@ -258,7 +261,7 @@ After merging and completing configuration, run the read-only check:
 npx tsx tools/google-bootstrap.ts
 ```
 
-This checks folder ownership and the ability to add files; it does not perform OAuth consent, create files, or **prove that browser-to-Drive CORS uploads work**. Run an approved browser/live gate from `APP_ORIGIN` before rollout. External OAuth apps in Testing may receive refresh tokens that expire after 7 days; Internal/Production does not make tokens permanent either. Review the setup guide and Google's current publishing/verification policies before long-term use.
+This checks parent ownership and the ability to add files; it does not perform OAuth consent, create folders/files, or **prove preallocated-ID auto creation or browser/CORS uploads**. Before rollout, obtain owner approval for a live gate from `APP_ORIGIN`: auto creation/same-key replay, correct child parent/owner, no new `anyone` grant, a manual folder, and real uploads. Without approval, report “live gate not run” and do not roll out automatically; Drive cleanup needs separate approval. See the [detailed gate](docs/operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật). External OAuth apps in Testing may receive refresh tokens that expire after 7 days; Internal/Production does not make tokens permanent either. Review the setup guide and Google's current publishing/verification policies before long-term use.
 
 ### Run the application
 
@@ -309,13 +312,16 @@ cloudflared tunnel --url http://127.0.0.1:3000
 ### Usage
 
 1. Open `/admin` and sign in using `ADMIN_PASSWORD`.
-2. In **Tạo link mới**, enter the title and **Google Drive Folder ID / URL**: the helper's ID or `https://drive.google.com/drive/folders/<authorized-folder-id>` for a folder **owned by the OAuth user and authorized for the same app**. Add an optional PIN of at least four characters and per-file limit, then select **Tạo link chia sẻ**; the server checks folder access before creating it. A Folder ID is not permission; senders cannot choose the destination.
+2. In **Tạo link mới**, keep the default **Tự tạo thư mục con trong Team Uploads** (automatic child folder), enter a title, optional PIN of at least four characters, and per-file limit, then select **Tạo link chia sẻ**. The backend creates/verifies the child before publishing the link; no Folder ID is needed. For an existing destination, select **Nhập Folder ID / URL thủ công** and enter **Google Drive Folder ID / URL** for an OAuth-owned, same-app-authorized folder. Manual mode does not create a folder or fall back to auto for invalid IDs. A Folder ID is not permission; senders cannot choose the destination.
 3. Copy `/s/<slug>` and send it to your team. If using a PIN, provide it to the intended recipients.
 4. Senders open the link, enter their name/PIN, select photos or videos, and keep the tab open until the app confirms that the files are saved to Drive.
 
 **Operational notes:**
 
 - PIN protection is optional. Anyone holding a link without a PIN can enter and submit files; distribute links only to authorized senders.
+- Renaming a share does not rename its folder; deactivating/deleting a share does not delete Drive folders/files. Shares with upload history cannot be deleted; deactivate them instead. Share updates cannot change the destination.
+- On retryable link-creation errors, keep the tab open and wait for **Thử lại tạo link** to resend the same key/payload/PIN. A pending request may already have a folder; backend recovery uses its saved ID, without allocating a replacement or compensating deletion. Before **Bắt đầu yêu cầu mới**, or after a reload loses the UI key, refresh the list and inspect Drive. Do not blindly recreate or delete pending records. No timer automatically resumes pending creation; see the [runbook](docs/operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery).
+- Opening the DB applies additive migration 3; back up before rollout. Old schema-1/2 binaries reject a v3 DB: rollback needs a forward fix or approved pre-migration restore, losing writes after the snapshot without rolling back Drive. Do not drop tables/idempotency records to downgrade.
 - Pause/resume works only in the current tab. Reloading or closing it does not restore the queue or selected files.
 - Cancellation stops the upload in the tab but does not guarantee immediate revocation of an already-issued Google session URL.
 - Treat session upload URLs as secrets that grant upload capability; do not share or log them.

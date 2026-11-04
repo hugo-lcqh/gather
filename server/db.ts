@@ -78,9 +78,9 @@ function strictKeys(value: object, keys: readonly string[]): void {
     if (typeof key !== 'string' || !keys.includes(key)) throw new TypeError('Unknown database field');
   }
 }
-function schemaSql(version: 1 | 2): string {
+function schemaSql(version: 1 | 2 | 3): string {
   // Source execution uses adjacent files; bundled deployments keep server/schema*.sql.
-  const file = version === 1 ? 'schema.sql' : 'schema-v2.sql';
+  const file = version === 1 ? 'schema.sql' : `schema-v${version}.sql`;
   const adjacent = new URL(`./${file}`, import.meta.url);
   try { return readFileSync(adjacent, 'utf8'); }
   catch (error) {
@@ -116,8 +116,8 @@ export class UploaderDatabase {
     this.transaction(() => {
       this.connection.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT');
       const versions = this.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[];
-      if (versions.some(({ version }, index) => version !== index + 1 || (version !== 1 && version !== 2))) throw new Error('Unsupported database schema version');
-      for (const version of [1, 2] as const) {
+      if (versions.some(({ version }, index) => version !== index + 1 || (version !== 1 && version !== 2 && version !== 3))) throw new Error('Unsupported database schema version');
+      for (const version of [1, 2, 3] as const) {
         if (versions.some((applied) => applied.version === version)) continue;
         this.connection.exec(schemaSql(version));
         this.connection.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(version, this.now());

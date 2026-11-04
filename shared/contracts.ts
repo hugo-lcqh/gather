@@ -29,14 +29,16 @@ export interface AuthResponse { role: 'admin'; csrfToken: string }
 export type SessionResponse = AuthResponse;
 export type LogoutResponse = void;
 
-// Admin chooses a folder when creating a share; member requests never choose it.
-export interface CreateShareRequest {
+// Only admins choose manual or auto provisioning; member requests never choose a folder.
+export type CreateShareRequest = {
   title: string;
-  folderId: string;
   passcode?: string;
   maxFileBytes?: number;
   expiresAt?: string | null;
-}
+} & (
+  | { folderMode: 'auto'; folderId?: never }
+  | { folderMode?: 'manual'; folderId: string }
+);
 export interface UpdateShareRequest {
   title?: string;
   passcode?: string | null;
@@ -204,6 +206,13 @@ export function normalizeFileName(value: unknown): string {
   if (name === '.' || name === '..' || !name.trim() || [...name].length > 255) throw new ContractValidationError('name');
   return name;
 }
+// Auto folder names are titles, not paths: preserve Unicode and never strip segments.
+export function normalizeFolderName(value: unknown): string {
+  const name = text(value, 'title', 200).trim().normalize('NFC');
+  text(name, 'title', 200);
+  if (name === '.' || name === '..' || /[\\/]/u.test(name)) throw new ContractValidationError('title');
+  return name;
+}
 function requiredTimestamp(value: unknown, field: string): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)) throw new ContractValidationError(field);
   const date = new Date(value);
@@ -261,11 +270,19 @@ export const legacyMemberLoginRequestSchema = contract<LegacyMemberLoginRequest>
   return { username, password: text(body.password, 'password', 1024) };
 });
 export const createShareRequestSchema = contract<CreateShareRequest>((value) => {
-  const body = object(value, ['title', 'folderId', 'passcode', 'maxFileBytes', 'expiresAt']);
-  const title = text(body.title, 'title', 200).trim();
-  const folderId = text(body.folderId, 'folderId', 256);
-  if (!title || !/^[a-zA-Z0-9_-]+$/u.test(folderId)) throw new ContractValidationError(!title ? 'title' : 'folderId');
-  const result: CreateShareRequest = { title, folderId };
+  const body = object(value, ['title', 'folderMode', 'folderId', 'passcode', 'maxFileBytes', 'expiresAt']);
+  const folderMode = 'folderMode' in body ? enumValue(body.folderMode, ['auto', 'manual'], 'folderMode') : 'manual';
+  let result: CreateShareRequest;
+  if (folderMode === 'auto') {
+    if ('folderId' in body) throw new ContractValidationError('folderId');
+    result = { title: normalizeFolderName(body.title), folderMode };
+  } else {
+    const title = text(body.title, 'title', 200).trim();
+    if (!title) throw new ContractValidationError('title');
+    const folderId = text(body.folderId, 'folderId', 200);
+    if (!/^[A-Za-z0-9_-]+$/u.test(folderId)) throw new ContractValidationError('folderId');
+    result = { title, folderId, ...('folderMode' in body ? { folderMode } : {}) };
+  }
   if ('passcode' in body) result.passcode = text(body.passcode, 'passcode', 256, 4);
   if ('maxFileBytes' in body) result.maxFileBytes = parseByteSize(body.maxFileBytes, 'maxFileBytes');
   if ('expiresAt' in body) result.expiresAt = timestamp(body.expiresAt);

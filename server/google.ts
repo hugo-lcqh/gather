@@ -1,4 +1,5 @@
 import { createSign } from 'node:crypto';
+import { normalizeFolderName } from '../shared/contracts.js';
 import { validateOrigin } from './security.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
@@ -12,7 +13,7 @@ export type GoogleCredentials =
   | { type: 'service_account'; clientEmail: string; privateKey: string };
 
 export type GoogleErrorCode = 'DRIVE_AUTH_UNAVAILABLE' | 'DRIVE_UNAVAILABLE' | 'DRIVE_QUOTA_EXCEEDED'
-  | 'INVALID_FILE' | 'INVALID_FOLDER' | 'UPLOAD_MISMATCH' | 'INVALID_UPLOAD_URL';
+  | 'INVALID_FILE' | 'INVALID_FOLDER' | 'FOLDER_MISMATCH' | 'UPLOAD_MISMATCH' | 'INVALID_UPLOAD_URL';
 
 /** Safe to map to an API error. Never includes upstream payloads, credentials or capability URLs. */
 export class GoogleDriveError extends Error {
@@ -34,6 +35,15 @@ export interface UploadMetadata {
   instanceId: string;
 }
 
+/** Snapshot loaded from the durable creation request; folderId must already be persisted. */
+export interface DriveFolderExpectation {
+  folderId: string;
+  parentFolderId: string;
+  name: string;
+  requestId: string;
+  instanceId: string;
+}
+
 export interface DriveFileMetadata {
   id: string;
   name: string;
@@ -49,6 +59,9 @@ type Json = Record<string, unknown>;
 function object(value: unknown): Json {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
   return value as Json;
+}
+function hasProperty(value: unknown, key: string, expected: unknown): boolean {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && (value as Json)[key] === expected;
 }
 function validId(value: string): boolean {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
@@ -210,6 +223,55 @@ export class GoogleDriveAdapter {
       throw new GoogleDriveError('DRIVE_UNAVAILABLE');
     }
     return data.ids[0] as string;
+  }
+
+  /** Recover/create only the saved ID. Never allocate IDs or grant permissions here. */
+  async createFolder(expected: DriveFolderExpectation): Promise<{ folderId: string }> {
+    try {
+      if (!expected || ![expected.folderId, expected.parentFolderId, expected.requestId, expected.instanceId].every(validId)
+        || expected.folderId === expected.parentFolderId || normalizeFolderName(expected.name) !== expected.name) {
+        throw new Error();
+      }
+    } catch { throw new GoogleDriveError('INVALID_FOLDER'); }
+
+    const { ownerPermissionId } = await this.checkFolderAccess(expected.parentFolderId);
+    const lookup = () => this.get(`files/${expected.folderId}`,
+      'id,name,mimeType,parents,trashed,owners(permissionId),driveId,capabilities(canAddChildren),appProperties');
+    const verify = (folder: Json): { folderId: string } => {
+      if (folder.id !== expected.folderId || folder.name !== expected.name || folder.mimeType !== FOLDER_MIME
+        || folder.trashed !== false || folder.driveId !== undefined
+        || !Array.isArray(folder.parents) || folder.parents.length !== 1 || folder.parents[0] !== expected.parentFolderId
+        || !Array.isArray(folder.owners) || !folder.owners.some(owner => hasProperty(owner, 'permissionId', ownerPermissionId))
+        || !hasProperty(folder.capabilities, 'canAddChildren', true)
+        || !hasProperty(folder.appProperties, 'uploaderShareRequestId', expected.requestId)
+        || !hasProperty(folder.appProperties, 'uploaderInstanceId', expected.instanceId)) {
+        throw new GoogleDriveError('FOLDER_MISMATCH');
+      }
+      return { folderId: expected.folderId };
+    };
+
+    let existing: Json | undefined;
+    try { existing = await lookup(); }
+    catch (error) {
+      // Only the exact child lookup may interpret 404 as permission to create.
+      if (!(error instanceof GoogleDriveError) || error.httpStatus !== 404) throw error;
+    }
+    if (existing) return verify(existing);
+
+    try {
+      const response = await this.request(`${API}/files?fields=id`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify({ id: expected.folderId, name: expected.name, mimeType: FOLDER_MIME,
+          parents: [expected.parentFolderId], appProperties: {
+            uploaderShareRequestId: expected.requestId, uploaderInstanceId: expected.instanceId,
+          } }),
+      });
+      if ((await this.json(response)).id !== expected.folderId) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
+    } catch (error) {
+      // A concurrent/replayed POST may conflict, but is not success until verified.
+      if (!(error instanceof GoogleDriveError) || error.httpStatus !== 409) throw error;
+    }
+    return verify(await lookup());
   }
 
   /** Returns only the direct-browser capability, never an OAuth access token. Do not blindly retry initiation. */

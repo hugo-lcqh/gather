@@ -45,6 +45,25 @@ function ready(id = 'upload-1') {
   });
 }
 
+function creationRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    idempotency_key: SENDER_ID,
+    request_id: '22345678-1234-4234-8234-123456789abc',
+    request_hash: 'a'.repeat(64), folder_mode: 'auto', parent_folder_id: 'root_folder',
+    folder_id: null, folder_name: 'Ngày hội 2026', title: 'Ngày hội 2026',
+    passcode_hash: null, max_file_bytes: 10737418240, expires_at: null,
+    share_id: '32345678-1234-4234-8234-123456789abc', share_slug: 'reserved-share',
+    state: 'pending', lease_token: null, lease_expires_at: null, created_at: NOW, updated_at: NOW,
+    ...overrides,
+  };
+}
+function insertCreationRequest(connection: Database.Database, overrides: Record<string, unknown> = {}) {
+  const record = creationRequest(overrides);
+  connection.prepare(`INSERT INTO share_creation_requests (${Object.keys(record).join(',')})
+    VALUES (${Object.keys(record).map((key) => `@${key}`).join(',')})`).run(record);
+  return record;
+}
+
 function v1Fixture(): Database.Database {
   const legacy = new Database(join(directory, 'v1.sqlite'));
   legacy.pragma('foreign_keys = ON');
@@ -79,14 +98,14 @@ describe('SQLite initialization and migrations', () => {
     expect(db.connection.pragma('busy_timeout', { simple: true })).toBe(5000);
     db.migrate();
     expect(db.connection.prepare('SELECT * FROM schema_migrations ORDER BY version').all())
-      .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }]);
+      .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }]);
     share();
     const other = new UploaderDatabase(join(directory, 'test.sqlite'));
     try { expect(other.getShare('share-1')?.title).toBe('Team media'); }
     finally { other.close(); }
   });
   it('fails closed on newer schema versions', () => {
-    db.connection.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(3, NOW);
+    db.connection.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(4, NOW);
     expect(() => new UploaderDatabase(join(directory, 'test.sqlite'))).toThrow('Unsupported database schema version');
   });
   it('preserves v1 records, references, constraints and reservations through migration and reopen', () => {
@@ -127,8 +146,60 @@ describe('SQLite initialization and migrations', () => {
     try {
       expect(reopened.connection.prepare('SELECT * FROM uploads ORDER BY id').all())
         .toEqual(uploads.map((row) => ({ ...(row as object), sender_id: null })));
-      expect(reopened.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+      expect(reopened.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     } finally { reopened.close(); }
+  });
+  it('upgrades v2 additively, preserves all records and schema, and reopens without rerunning migration 3', () => {
+    const legacy = v1Fixture();
+    legacy.exec(readFileSync(new URL('../server/schema-v2.sql', import.meta.url), 'utf8'));
+    legacy.prepare('INSERT INTO schema_migrations VALUES (2, ?)').run(NOW);
+    legacy.prepare('UPDATE uploads SET sender_id = ? WHERE id = ?').run(SENDER_ID, 'ready');
+    const tables = ['shares', 'uploads', 'members', 'audit_events'] as const;
+    const rows = tables.map((table) => legacy.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+    const schema = legacy.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    legacy.close();
+    const path = join(directory, 'v1.sqlite');
+    const migrated = new UploaderDatabase(path, () => new Date(NOW));
+    let request: ReturnType<typeof creationRequest>;
+    try {
+      for (const [index, table] of tables.entries()) {
+        expect(migrated.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows[index]);
+      }
+      for (const row of schema as { type: string; name: string; sql: string }[]) {
+        expect(migrated.connection.prepare('SELECT type,name,sql FROM sqlite_master WHERE name = ?').get(row.name)).toEqual(row);
+      }
+      expect(migrated.connection.pragma('foreign_key_check')).toEqual([]);
+      expect(migrated.connection.pragma('table_list')).toContainEqual(expect.objectContaining({ name: 'share_creation_requests', strict: 1 }));
+      request = insertCreationRequest(migrated.connection, { folder_id: 'saved_child' });
+      migrated.migrate();
+    } finally { migrated.close(); }
+    const reopened = new UploaderDatabase(path);
+    try {
+      expect(reopened.connection.prepare('SELECT * FROM share_creation_requests').all()).toEqual([request!]);
+      expect(reopened.connection.prepare('SELECT * FROM schema_migrations ORDER BY version').all())
+        .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }]);
+      for (const [index, table] of tables.entries()) {
+        expect(reopened.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows[index]);
+      }
+    } finally { reopened.close(); }
+  });
+  it('rolls back migration 3 and its version if its final index cannot be created', () => {
+    const legacy = v1Fixture();
+    try {
+      legacy.exec(readFileSync(new URL('../server/schema-v2.sql', import.meta.url), 'utf8'));
+      legacy.prepare('INSERT INTO schema_migrations VALUES (2, ?)').run(NOW);
+      legacy.exec('CREATE INDEX share_creation_requests_state_lease ON shares(id)');
+      const schemaBefore = legacy.prepare('SELECT type,name,sql FROM sqlite_master ORDER BY name').all();
+      const uploadsBefore = legacy.prepare('SELECT * FROM uploads ORDER BY id').all();
+      expect(() => new UploaderDatabase(join(directory, 'v1.sqlite'))).toThrow('already exists');
+      expect(legacy.prepare('SELECT type,name,sql FROM sqlite_master ORDER BY name').all()).toEqual(schemaBefore);
+      expect(legacy.prepare('SELECT * FROM uploads ORDER BY id').all()).toEqual(uploadsBefore);
+      expect(legacy.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+      legacy.exec('DROP INDEX share_creation_requests_state_lease');
+    } finally { legacy.close(); }
+    const retried = new UploaderDatabase(join(directory, 'v1.sqlite'));
+    try { expect(retried.connection.prepare('SELECT * FROM share_creation_requests').all()).toEqual([]); }
+    finally { retried.close(); }
   });
   it('creates the sender and partial monitoring indexes', () => {
     expect(db.connection.prepare("SELECT name,sql FROM sqlite_master WHERE name IN ('uploads_sender_created','uploads_completed_time','uploads_active_updated') ORDER BY name").all())
@@ -169,6 +240,79 @@ describe('SQLite initialization and migrations', () => {
     expect(() => db.transaction(() => { share(); db.createUpload(input()); throw new Error('outer'); })).toThrow('outer');
     expect(db.listUploads()).toEqual([]);
     expect(db.reservedBytes()).toBe(0);
+  });
+});
+
+describe('durable share creation schema', () => {
+  it('creates a STRICT table and the state/lease index on a fresh database', () => {
+    expect(db.connection.pragma('table_list')).toContainEqual(expect.objectContaining({ name: 'share_creation_requests', strict: 1 }));
+    expect(db.connection.pragma('foreign_key_list(share_creation_requests)')).toEqual([]);
+    expect(db.connection.prepare("SELECT sql FROM sqlite_master WHERE name = 'share_creation_requests_state_lease'").get())
+      .toEqual({ sql: 'CREATE INDEX share_creation_requests_state_lease ON share_creation_requests(state, lease_expires_at)' });
+    expect(db.connection.pragma('index_info(share_creation_requests_state_lease)')).toEqual([
+      expect.objectContaining({ seqno: 0, name: 'state' }), expect.objectContaining({ seqno: 1, name: 'lease_expires_at' }),
+    ]);
+  });
+  it('supports reservation, allocation, leasing and completion before a share exists', () => {
+    const reserved = insertCreationRequest(db.connection);
+    expect(db.listShares()).toEqual([]);
+    db.connection.prepare('UPDATE share_creation_requests SET folder_id = ?, lease_token = ?, lease_expires_at = ?')
+      .run('saved_child', SENDER_ID, '2026-11-03T10:01:00.000Z');
+    expect(() => db.connection.prepare("UPDATE share_creation_requests SET state = 'completed'").run()).toThrow();
+    db.connection.prepare("UPDATE share_creation_requests SET state = 'completed', lease_token = NULL, lease_expires_at = NULL").run();
+    expect(db.connection.prepare('SELECT * FROM share_creation_requests').get())
+      .toEqual({ ...reserved, folder_id: 'saved_child', state: 'completed' });
+    const existing = db.createShare({ id: reserved.share_id, slug: reserved.share_slug, title: reserved.title, folder_id: 'saved_child' });
+    expect(db.deleteShare(existing.id)).toBe(true);
+    expect(db.connection.prepare('SELECT state FROM share_creation_requests').get()).toEqual({ state: 'completed' });
+  });
+  it('accepts manual requests with a folder and without auto-only fields', () => {
+    const record = insertCreationRequest(db.connection, {
+      folder_mode: 'manual', folder_id: 'manual_folder', parent_folder_id: null, folder_name: null,
+      state: 'completed', passcode_hash: 'scrypt-salt-hash', expires_at: '2026-12-01T00:00:00.000Z',
+    });
+    expect(db.connection.prepare('SELECT * FROM share_creation_requests').get()).toEqual(record);
+  });
+  it.each([
+    { folder_mode: 'unknown' }, { state: 'failed' },
+    { parent_folder_id: null }, { folder_name: null },
+    { folder_mode: 'manual', folder_id: null, parent_folder_id: null, folder_name: null },
+    { folder_mode: 'manual', folder_id: 'manual', parent_folder_id: 'root', folder_name: null },
+    { folder_mode: 'manual', folder_id: 'manual', parent_folder_id: null, folder_name: 'name' },
+    { state: 'completed' },
+    { state: 'completed', folder_id: 'child', lease_token: SENDER_ID, lease_expires_at: NOW },
+    { lease_token: SENDER_ID }, { lease_expires_at: NOW },
+    { title: '' }, { title: ' '.repeat(3) }, { title: 'a'.repeat(201) },
+    { folder_name: '.' }, { folder_name: '..' }, { folder_name: 'a/b' }, { folder_name: 'a\\b' },
+    { folder_id: '' }, { folder_id: 'bad/id' }, { folder_id: 'a'.repeat(201) },
+    { parent_folder_id: '' }, { parent_folder_id: 'bad/id' },
+    { max_file_bytes: 0 }, { max_file_bytes: 10737418241 }, { max_file_bytes: 1.5 }, { max_file_bytes: 'invalid' },
+    { request_hash: 'a'.repeat(63) }, { request_hash: 'g'.repeat(64) },
+    { share_slug: '' }, { share_slug: 'bad/slug' },
+    ...['request_id', 'share_id', 'request_hash', 'title', 'max_file_bytes', 'share_slug', 'state', 'created_at', 'updated_at']
+      .map((field) => ({ [field]: null })),
+  ])('rejects invalid mode, state, lease or snapshot data: %j', (overrides) => {
+    expect(() => insertCreationRequest(db.connection, overrides)).toThrow();
+    expect(db.connection.prepare('SELECT * FROM share_creation_requests').all()).toEqual([]);
+  });
+  it('enforces canonical UUIDs, unique reserved identities, and non-null idempotency keys', () => {
+    for (const field of ['idempotency_key', 'request_id', 'share_id', 'lease_token']) {
+      for (const value of INVALID_SENDER_IDS) {
+        const lease = field === 'lease_token' ? { lease_expires_at: NOW } : {};
+        expect(() => insertCreationRequest(db.connection, { ...lease, [field]: value })).toThrow();
+      }
+    }
+    expect(() => insertCreationRequest(db.connection, { idempotency_key: null })).toThrow();
+    insertCreationRequest(db.connection);
+    const different = {
+      idempotency_key: '42345678-1234-4234-8234-123456789abc',
+      request_id: '52345678-1234-4234-8234-123456789abc',
+      share_id: '62345678-1234-4234-8234-123456789abc', share_slug: 'other-share',
+    };
+    for (const field of Object.keys(different)) {
+      expect(() => insertCreationRequest(db.connection, { ...different, [field]: creationRequest()[field as keyof ReturnType<typeof creationRequest>] })).toThrow();
+    }
+    expect(() => insertCreationRequest(db.connection, different)).not.toThrow();
   });
 });
 
@@ -262,7 +406,7 @@ describe('upload CRUD, admission and idempotency', () => {
   });
   it('atomically enforces quota and active limits across connections without duplicate reservations', () => {
     db.createUpload(input(), { availableBytes: 150 });
-    const other = new UploaderDatabase(join(directory, 'test.sqlite'));
+    const other = new UploaderDatabase(join(directory, 'test.sqlite'), () => new Date(NOW));
     try {
       expect(other.createUpload(input()).id).toBe('upload-1');
       expect(() => other.createUpload(input({ id: 'upload-2', idempotency_key: 'key-2', drive_file_id: 'drive-2' }), { availableBytes: 150 })).toThrow('CAPACITY_EXCEEDED');

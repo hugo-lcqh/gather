@@ -14,6 +14,8 @@ import { reconcileUploads } from './reconcile.js';
 import { validateOrigin } from './security.js';
 import { SessionCipher } from './upload-store.js';
 import { UploadService } from './uploads.js';
+import { ShareCreationStore } from './share-creation-store.js';
+import { ShareCreationService } from './share-creation.js';
 
 export function configuredPort(value: string | undefined): number {
   if (value === undefined) return 3000;
@@ -71,19 +73,21 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   if (!folderId || !/^[A-Za-z0-9_-]{1,200}$/u.test(folderId)) throw new TypeError('Invalid DRIVE_FOLDER_ID');
   const databasePath = resolve(env.DATABASE_PATH);
   mkdirSync(dirname(databasePath), { recursive: true });
-  // Construction applies both schema.sql and schema-v2.sql before services can access the DB.
+  // Construction applies all schema migrations before services can access the DB.
   const db = new UploaderDatabase(databasePath);
   let driveStatus: DriveStatusCache | undefined;
   try {
     const auth = new AuthService({ shares: db, adminPassword: env.ADMIN_PASSWORD, sessionPepper: env.SESSION_PEPPER });
     const drive = new GoogleDriveAdapter(googleCredentialsFromEnv(env), { appOrigin });
-    const uploads = new UploadService({ db, drive, cipher: new SessionCipher(new Map([[1, key]]), 1), instanceId: env.UPLOADER_INSTANCE_ID ?? 'team-uploader' });
+    const instanceId = env.UPLOADER_INSTANCE_ID ?? 'team-uploader';
+    const uploads = new UploadService({ db, drive, cipher: new SessionCipher(new Map([[1, key]]), 1), instanceId });
+    const shareCreation = new ShareCreationService({ store: new ShareCreationStore(db), drive, rootFolderId: folderId, instanceId });
     const telemetry = new UploadTelemetryStore();
     const dashboard = new DashboardStore(db, { telemetry });
     const status = driveStatus = new DriveStatusCache({ drive, defaultFolderId: folderId, shares: db });
     let provisionedUntil = 0;
     let stopping = false;
-    const app = createApp({ appOrigin, auth, uploads, telemetry, dashboard, driveStatus: status,
+    const app = createApp({ appOrigin, auth, uploads, shareCreation, telemetry, dashboard, driveStatus: status,
       isReady: () => !stopping && Date.now() < provisionedUntil });
     const runtime = await startServer({ app, port, close: async () => {
       await status.close();

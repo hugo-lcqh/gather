@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { ArrowDownToLine, ArrowUpRight, Check, FileImage, LockKeyhole, Pause, Play, Plus, RotateCcw, X } from 'lucide-react';
+import { ArrowUpFromLine, Check, FileImage, LockKeyhole, Pause, Play, RotateCcw, X } from 'lucide-react';
 import { ALLOWED_MIME_TYPES } from '../shared/contracts';
 import type { ShareDto } from '../shared/contracts';
 import type { ApiClient } from './api';
@@ -39,7 +39,7 @@ export function UploadWorkspace({ api, slug, sender, share, createMachine = defa
     setMachine(queue);
     return () => queue.dispose();
   }, [api, slug, sender, share.maxFileBytes, createMachine]);
-  return <><div className="section-heading"><div><p className="eyebrow">02 / GỬI FILE</p><h2>Xin chào, {sender}.</h2></div><ArrowDownToLine className="section-icon" aria-hidden="true" /></div>
+  return <><div className="section-heading"><div><p className="eyebrow">02 / GỬI FILE</p><h1>Xin chào, {sender}.</h1></div></div>
     {machine && <UploadQueue machine={machine} maxFileBytes={share.maxFileBytes} />}</>;
 }
 function UploadQueue({ machine, maxFileBytes }: { machine: UploadMachine; maxFileBytes: number }) {
@@ -96,14 +96,14 @@ function UploadQueue({ machine, maxFileBytes }: { machine: UploadMachine; maxFil
     <div className={`dropzone${dragging ? ' is-dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
       onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
       onDrop={(event) => { event.preventDefault(); setDragging(false); select(Array.from(event.dataTransfer.files)); }}>
-      <span className="upload-symbol" aria-hidden="true"><Plus /></span><h3>Thả file vào đây</h3><p>Ảnh đẹp, video dài — cứ gửi nguyên bản.</p>
-      <button className="primary" onClick={() => input.current?.click()}>Chọn ảnh & video<ArrowUpRight aria-hidden="true" /></button>
+      <span className="upload-symbol" aria-hidden="true"><ArrowUpFromLine /></span><h3>Thả file vào đây</h3><p>Ảnh đẹp, video dài — cứ gửi nguyên bản.</p>
+      <button className="primary" onClick={() => input.current?.click()}>Chọn ảnh & video</button>
       <input ref={input} className="visually-hidden" tabIndex={-1} type="file" multiple accept={ALLOWED_MIME_TYPES.join(',')} aria-label="Chọn ảnh và video" onChange={(event) => { select(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
       <small>Tối đa 50 file / lần · {formatBytes(maxFileBytes)} / file</small>
     </div>
     {error && <p className="notice" role="alert">{error}</p>}<p className="selection-message" role="status">{message}</p><p className="visually-hidden" role="status" aria-live="polite" aria-atomic="true" aria-label="Trạng thái đợt tải">{announcement}</p>
     <section className="batch-summary" aria-labelledby="batch-title">
-      <div className="batch-heading"><div><h3 id="batch-title">Tiến độ tổng thể</h3><p className="muted">{batchStates[metrics.status]}</p></div><strong className="batch-percent">{metrics.percent}%</strong></div>
+      <div className="batch-heading"><div><h3 id="batch-title">Tiến độ tổng thể</h3><div className="batch-percent">{metrics.percent}<span>%</span></div></div><span className={`chip ${metrics.status === 'running' ? 'run' : metrics.status === 'finished_success' ? 'ok' : ''}`}>{batchStates[metrics.status]}</span></div>
       <div className="progress-track batch-progress" role="progressbar" aria-label="Tiến độ tổng thể" aria-valuemin={0} aria-valuemax={100} aria-valuenow={metrics.percent} aria-valuetext={`${metrics.percent}%, ${formatBytes(metrics.progressBytes)} / ${formatBytes(metrics.totalBytes)} đã truyền; ${formatBytes(metrics.verifiedBytes)} đã xác minh`}>
         <span style={{ '--progress': metrics.percent / 100 } as CSSProperties} />
       </div>
@@ -119,9 +119,9 @@ function UploadQueue({ machine, maxFileBytes }: { machine: UploadMachine; maxFil
       </ul>
       {pendingCancellation && <p className="muted">Đang đối soát yêu cầu hủy; chưa thể xóa đợt này.</p>}
       <div className="batch-controls">
-        <label htmlFor="upload-concurrency">Số luồng upload đồng thời<select id="upload-concurrency" value={machine.getConcurrency()} aria-describedby="batch-help" onChange={(event) => machine.setConcurrency(Number(event.target.value))}>
-          {[1, 2, 3, 4].map((value) => <option key={value} value={value}>{value} luồng</option>)}
-        </select></label>
+        <div className="concurrency-control"><span id="concurrency-label">Số luồng upload đồng thời</span><div className="seg concurrency-seg" id="upload-concurrency" role="group" aria-labelledby="concurrency-label" aria-describedby="batch-help">
+          {[1, 2, 3, 4].map((value) => <button type="button" key={value} aria-pressed={machine.getConcurrency() === value} onClick={() => machine.setConcurrency(value)}>{value} luồng</button>)}
+        </div></div>
         <button type="button" disabled={!canClear} aria-describedby="batch-clear-help" onClick={() => {
           if (!machine.clearTerminal()) { setMessage('Đang kết thúc tác vụ. Vui lòng thử xóa lại.'); return; }
           previews.dispose(); tracker.reset(); setSpeed(0); setHidden(new Set()); setError(''); setMessage('Đã xóa đợt khỏi tab. File đã lưu trên Drive không bị xóa.');
@@ -148,14 +148,15 @@ function UploadRow({ item, machine, previews, onRemove }: { item: UploadItem; ma
   const label = item.cancelPending ? 'Đang đối soát yêu cầu hủy' : states[item.state];
   // Only a numeric, clamped CSS variable is dynamic; all visual styling lives in tokens.
   const progressStyle = { '--progress': Math.max(0, Math.min(100, item.percent)) / 100 } as CSSProperties;
-  return <li className="file-row">
+  return <li className={`file-row file-${item.state}`}>
     <div className="thumbnail">{preview && !broken ? preview.kind === 'image' ? <img src={preview.url} alt={`Xem trước ${item.name}`} loading="lazy" onError={previewFailed} /> : <video src={preview.url} aria-label={`Xem trước ${item.name}`} preload="metadata" muted playsInline onError={previewFailed} /> : <FileImage aria-label="Không có bản xem trước" />}</div>
-    <div className="file-detail"><strong className="file-name">{item.name}</strong><div className="file-meta"><span>{formatBytes(item.file.size)}</span><span>{label} · {item.percent}%</span></div>
+    <div className="file-detail"><strong className="file-name">{item.name}</strong><div className="file-meta"><span>{formatBytes(item.file.size)}</span><span>{!terminal && item.state !== 'queued' ? `${label} · ` : ''}{item.percent}%</span></div>
       <div className="progress-track" role="progressbar" aria-label={`Tiến trình ${item.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={item.percent} aria-valuetext={`${label}, ${item.percent}%`}><span style={progressStyle} /></div>
       {item.state === 'failed' && <p className="file-warning">File chưa được xác nhận lưu. Thử lại hoặc liên hệ quản trị viên nếu lỗi tiếp diễn.</p>}
       {item.state === 'cancelled' && <p className="file-warning">{item.cancelPending ? 'Chưa xác nhận hủy trên máy chủ. Bạn có thể kiểm tra lại.' : item.upstreamRevoked === false ? 'Đã dừng trong tab này. Phiên Google đã cấp có thể vẫn còn hiệu lực.' : 'Đã dừng tải file.'}</p>}
     </div>
     <div className="file-actions">
+      {(terminal || item.state === 'queued') && <span className={`chip ${item.state === 'succeeded' ? 'ok' : item.state === 'failed' ? 'bad' : ''}`}>{label}</span>}
       {item.state === 'paused' ? <button className="icon-button" aria-label={`Tiếp tục ${item.name}`} onClick={() => machine.resume(item.id)}><Play aria-hidden="true" /></button> : !terminal && <button className="icon-button" aria-label={`Tạm dừng ${item.name}`} onClick={() => machine.pause(item.id)}><Pause aria-hidden="true" /></button>}
       {item.state === 'failed' && !item.cancelPending && <button className="icon-button" aria-label={`Thử lại ${item.name}`} onClick={() => machine.retry(item.id)}><RotateCcw aria-hidden="true" /></button>}
       {item.state !== 'succeeded' && (item.state !== 'cancelled' || item.cancelPending) && <button className="icon-button" aria-label={`${item.cancelPending ? 'Kiểm tra hủy' : 'Hủy'} ${item.name}`} onClick={() => { void machine.cancel(item.id); }}><X aria-hidden="true" /></button>}

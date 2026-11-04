@@ -6,7 +6,8 @@
 
 - **My Drive của chính chủ / Owner's My Drive:** OAuth phải dùng tài khoản sở hữu thư mục đích. Backend kiểm tra owner, loại thư mục, trạng thái chưa xóa và `canAddChildren`; chỉ có quyền Editor là chưa đủ. Shared Drives và Service Account không được hỗ trợ trong luồng My Drive này. Chia sẻ folder cho Service Account không cấp quota/ownership cá nhân. / OAuth must use the destination folder's owner account. The backend checks ownership, folder type, non-trashed state, and `canAddChildren`; Editor access is insufficient. Shared Drives and Service Account credentials are not supported for this My Drive flow; sharing a folder with a Service Account does not provide personal quota/ownership.
 - **Quyền tối thiểu / Least privilege:** Chỉ dùng `https://www.googleapis.com/auth/drive.file`. Folder ID không phải permission; mở folder trên drive.google.com cũng không cấp quyền cho app. Không nhập token/client của rclone hoặc tự đổi sang scope toàn quyền `drive`. / Use only `https://www.googleapis.com/auth/drive.file`. A Folder ID is not permission, and opening a folder on drive.google.com does not authorize the app. Do not import rclone tokens/clients or silently switch to the full `drive` scope.
-- **Hai gate riêng / Two separate gates:** Helper và bootstrap kiểm tra metadata/quyền phía server. Chúng không chứng minh browser PUT, CORS, chunk recovery hoặc upload hoàn tất. Cần browser/live gate từ origin thực tế trước rollout. / The helper and bootstrap check server-side metadata/access. They do not prove browser PUT, CORS, chunk recovery, or completed uploads. Run an approved browser/live gate from the actual origin before rollout.
+- **Parent tự động / Automatic parent:** `DRIVE_FOLDER_ID` là parent cho thư mục con của mỗi link auto mới và là folder kiểm tra readiness. “Team Uploads” chỉ là nhãn trên UI, không phải tên dùng để tìm folder. Không cần dán Folder ID cho từng link; nhập thủ công vẫn là tùy chọn. / `DRIVE_FOLDER_ID` is the parent for each new auto link's child folder and the readiness folder. “Team Uploads” is a UI label, not a folder-name lookup. Pasting a Folder ID for every link is no longer required; manual entry remains optional.
+- **Hai gate riêng / Two separate gates:** Helper và bootstrap kiểm tra metadata/quyền phía server. Chúng không chứng minh auto-create với ID cấp trước, browser PUT, CORS, chunk recovery hoặc upload hoàn tất. Cần live gate được owner phê duyệt từ origin thực tế trước rollout; mock tests không thay thế gate này. / The helper and bootstrap check server-side metadata/access. They do not prove preallocated-ID folder creation, browser PUT, CORS, chunk recovery, or completed uploads. An owner-approved live gate from the actual origin is required before rollout; mocked tests do not replace it.
 - **Bí mật / Secrets:** JSON client, refresh token, `.env`, `.env.google-setup` và URL phiên upload phải được giữ kín; không đưa vào chat, Git, `VITE_*`, build args, log, HAR hoặc ảnh chụp. Mọi ID/path trong ví dụ dưới đây là placeholder. / Keep client JSON, refresh tokens, `.env`, `.env.google-setup`, and upload-session URLs private; never put them in chat, Git, `VITE_*`, build args, logs, HAR files, or screenshots. IDs/paths below are placeholders.
 
 ## Hướng dẫn từng bước (Tiếng Việt)
@@ -30,11 +31,11 @@ Các lệnh consent/tạo folder dưới đây dành cho operator chạy **cục
 
 Repo chưa có Google Picker. Nếu bắt buộc dùng folder cũ chưa được app cấp quyền, **dừng và yêu cầu một task Picker riêng** cùng Google Cloud project/app; không sửa scope để vượt qua gate. Không tự tạo callback trên domain công khai để thay callback Desktop.
 
-### 3. Chạy Desktop helper và chọn folder
+### 3. Chạy Desktop helper và chọn parent
 
-Từ thư mục gốc repo, chọn **một** trong hai chế độ. Thay path/name/ID placeholder bằng giá trị operator đã duyệt; không truyền client secret hay token trên command line.
+Thiết lập một parent (thường gọi là Team Uploads) cho deployment; không chạy helper cho từng chiến dịch. Từ thư mục gốc repo, chọn **một** trong hai chế độ. Thay path/name/ID placeholder bằng giá trị operator đã duyệt; không truyền client secret hay token trên command line.
 
-**Folder mới — chỉ chạy khi đã đồng ý tạo folder:**
+**Parent mới — chỉ chạy khi đã đồng ý tạo folder:**
 
 ```bash
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
@@ -82,15 +83,18 @@ Thành công có thông báo:
 Drive folder ownership and write-access check passed; browser/live gate still required.
 ```
 
-Bootstrap chỉ đọc metadata/quyền của `DRIVE_FOLDER_ID`; không consent, tạo file hay thử PUT từ browser. Server cũng dùng folder này cho readiness tại `/health/ready`; `/health/live` chỉ chứng minh process đang đáp ứng. Sau khi đổi env cần khởi động lại process.
+Bootstrap chỉ đọc metadata/quyền của `DRIVE_FOLDER_ID`; không consent, tạo folder/file hay thử PUT từ browser. Server dùng cùng ID này làm **parent auto** và kiểm tra readiness tại `/health/ready`; `/health/live` chỉ chứng minh process đang đáp ứng. Sau khi đổi env cần khởi động lại process. Auto request mới dùng parent mới; link cũ giữ đích đã lưu, request pending giữ parent snapshot cũ, không tự chuyển đích nếu mất quyền parent cũ.
 
-### 5. Admin cấu hình Folder ID cho từng link
+### 5. Tạo link tự động hoặc chọn folder thủ công
 
-1. Lấy ID từ `DRIVE_FOLDER_ID` trong output helper bằng editor riêng tư. Có thể lấy từ URL của **folder đã được cùng app cấp quyền**, dạng `https://drive.google.com/drive/folders/<authorized-folder-id>`; URL không phải bằng chứng về quyền.
-2. Mở `<APP_ORIGIN>/admin`, đăng nhập bằng `ADMIN_PASSWORD`. Trong form **Tạo link mới**, nhập tên và trường **Google Drive Folder ID / URL** bằng ID hoặc URL HTTPS của folder; thêm PIN tùy chọn (ít nhất 4 ký tự) và hạn mức mỗi file.
-3. Chọn **Tạo link chia sẻ**. Backend kiểm tra folder trước khi tạo link. Mỗi link lưu đích riêng; `DRIVE_FOLDER_ID` là folder kiểm tra readiness, **không tự điền form và không ép mọi link dùng chung đích**. Đổi env không chuyển đích của link đã tạo. Người gửi không được chọn folder.
-4. Muốn một folder mới khác, chạy lại helper có phê duyệt bằng **cùng Desktop client và chủ OAuth**, sau khi xử lý an toàn output cũ. Giữ runtime credentials đồng bộ nếu nhận refresh token mới; mọi folder dùng cho link đều phải qua gate.
-5. Sao chép link `/s/<slug>` từ origin đang dùng. Sau khi được phép tạo live files, kiểm tra ảnh nhỏ rồi video được duyệt: upload, pause/resume/retry, chunk `308`/`Range`/status query và hoàn tất được backend xác minh; kiểm tra đúng folder và owner. Không lưu HAR/log có token/capability; không tự xóa file thử khi chưa có quyền cleanup.
+1. Mở `<APP_ORIGIN>/admin`, đăng nhập bằng `ADMIN_PASSWORD`. Trong **Tạo link mới**, mặc định chọn **Tự tạo thư mục con trong Team Uploads**. Chỉ nhập tên chiến dịch/link, PIN tùy chọn (ít nhất 4 ký tự) và hạn mức mỗi file; **không cần dán Folder ID**.
+2. Preview `Team Uploads / <tên link>` chỉ là nhãn. Backend dùng `DRIVE_FOLDER_ID`, không tìm parent theo tên. Tên auto được trim/NFC, tối đa 200 UTF-16 code units, không có `/`, `\`, ký tự điều khiển hoặc chỉ là `.`/`..`. Chọn **Tạo link chia sẻ** để tạo một child trực tiếp, xác minh rồi mới công bố link; hai yêu cầu mới khác nhau vẫn có hai folder riêng dù trùng tên.
+3. Nếu cần đích có sẵn, chọn **Nhập Folder ID / URL thủ công** rồi điền **Google Drive Folder ID / URL**, ví dụ `https://drive.google.com/drive/folders/<authorized-folder-id>`. Folder phải thuộc chủ OAuth, được cùng app cấp quyền `drive.file`, chưa xóa và cho phép thêm file; manual không tạo folder và không tự chuyển sang auto nếu ID sai. Không cần chạy lại helper cho mỗi link auto.
+4. Mỗi link lưu child/manual folder của riêng nó; người gửi không được chọn đích. Đổi tên share không đổi tên folder; deactivate hoặc xóa share không xóa folder/file trên Drive. Share có lịch sử upload bị chặn xóa; dùng deactivate thay thế. Không có thao tác đổi destination qua cập nhật share.
+5. Nếu lỗi mạng hoặc lỗi cho phép retry, giữ tab và dùng **Thử lại tạo link** khi nút được mở. UI giữ cùng payload/PIN và `Idempotency-Key` trong bộ nhớ; không đổi tên/PIN/mode để retry. Pending có thể đã tạo folder nhưng chưa có link; backend dùng lại ID đã lưu để phục hồi, không tạo ID mới hay xóa bù trên Drive. Không retry dồn dập khi đang xử lý hoặc chạm quota.
+6. Trước **Bắt đầu yêu cầu mới**, làm mới danh sách và kiểm tra Drive vì yêu cầu cũ có thể đã thành công. Reload/đóng tab mất key và khả năng retry của UI; không hứa resume xuyên reload. Không lưu PIN/key bằng browser storage hoặc dump request; nếu không xác định được kết quả, dừng và dùng [runbook recovery](operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery), không tự xóa folder/record.
+
+**Live gate trước rollout — cần phê duyệt riêng:** Với cùng OAuth owner/app `drive.file` và parent đã duyệt, tạo auto link có tên Unicode; kiểm tra child đúng parent/owner, không có quyền `anyone` mới. Replay cùng key bằng client kiểm thử đã duyệt để xác minh workflow ID cấp trước (không dump PIN/header/capability). Thử manual folder đã được app cấp quyền; upload ảnh nhỏ và video được duyệt qua link, kiểm pause/resume/retry, Google `308`/`Range`/status query và backend xác minh file nằm trong child. Mock/bootstrap/health không chứng minh Google hỗ trợ fixed-ID folder create hoặc browser CORS. Nếu Google từ chối fixed-ID, dừng rollout để sửa thiết kế, không blind POST hay mở rộng scope. Không lưu HAR/trace/log có token/capability và không cleanup Drive nếu chưa được duyệt; thiếu phê duyệt phải báo **“live gate not run”**, không rollout tự động.
 
 ### 6. Chạy local qua Cloudflare Tunnel
 
@@ -135,11 +139,11 @@ The consent/folder-creation commands below are for an operator to run **locally 
 
 There is no Google Picker flow in this repo. If an existing folder has not been authorized for this app, **stop and request a separate Picker task** under the same Google Cloud project/app; do not widen the scope to bypass the gate. Do not replace the Desktop callback with a public-domain callback.
 
-### 3. Run the Desktop helper and choose a folder
+### 3. Run the Desktop helper and choose a parent
 
-From the repo root, select **one** mode. Replace the path/name/ID placeholders with approved operator values; never put client secrets or tokens on the command line.
+Set up one parent (usually called Team Uploads) for the deployment; do not run the helper for each campaign. From the repo root, select **one** mode. Replace the path/name/ID placeholders with approved operator values; never put client secrets or tokens on the command line.
 
-**New folder — only after approving folder creation:**
+**New parent — only after approving folder creation:**
 
 ```bash
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
@@ -187,15 +191,18 @@ Success prints:
 Drive folder ownership and write-access check passed; browser/live gate still required.
 ```
 
-Bootstrap only reads metadata/access for `DRIVE_FOLDER_ID`; it does not perform consent, create files, or test browser PUT. The server also uses this folder for `/health/ready`; `/health/live` only shows that the process responds. Restart the process after changing environment values.
+Bootstrap only reads metadata/access for `DRIVE_FOLDER_ID`; it does not perform consent, create folders/files, or test browser PUT. The server uses the same ID as the **auto parent** and for `/health/ready`; `/health/live` only shows that the process responds. Restart after environment changes. New auto requests use the new parent; existing links keep their saved destination, and pending requests keep their original parent snapshot. Loss of access to the old parent never silently retargets them.
 
-### 5. Configure the Admin Folder ID for each link
+### 5. Create an auto link or select a manual folder
 
-1. Read `DRIVE_FOLDER_ID` from the helper output in a private editor. Alternatively, extract it from an **already app-authorized folder's** URL: `https://drive.google.com/drive/folders/<authorized-folder-id>`. The URL is not proof of permission.
-2. Open `<APP_ORIGIN>/admin` and sign in with `ADMIN_PASSWORD`. In **Tạo link mới**, enter the title and **Google Drive Folder ID / URL** as an ID or HTTPS folder URL; optionally add a PIN (at least four characters) and set the per-file limit.
-3. Select **Tạo link chia sẻ**. The backend checks the folder before creating the share. Each link stores its own destination; `DRIVE_FOLDER_ID` is the readiness folder, **not an automatic form default or a forced destination for every link**. Changing the environment does not retarget existing links. Senders cannot select folders.
-4. For another new folder, run the approved helper again with the **same Desktop client and OAuth owner**, after securely handling old output. Keep runtime credentials consistent if a new refresh token is issued; every link's folder must pass the gate.
-5. Copy `/s/<slug>` from the active origin. Once live-file creation is approved, test a small image and an approved video: upload, pause/resume/retry, chunk `308`/`Range`/status query, and backend-verified completion; confirm the destination and owner. Do not record HAR/logs with tokens/capabilities or delete test files without cleanup approval.
+1. Open `<APP_ORIGIN>/admin` and sign in with `ADMIN_PASSWORD`. In **Tạo link mới**, the default is **Tự tạo thư mục con trong Team Uploads** (automatically create a child folder). Enter the campaign/link title, optional PIN (at least four characters), and per-file limit; **no Folder ID is required**.
+2. The `Team Uploads / <title>` preview is only a label. The backend uses `DRIVE_FOLDER_ID`, not a parent-name lookup. Auto names are trimmed/NFC-normalized, limited to 200 UTF-16 code units, and cannot contain `/`, `\`, control characters, or be just `.`/`..`. Select **Tạo link chia sẻ**: one direct child is created and verified before publishing the link. Different new requests get separate folders even with the same title.
+3. For an existing destination, select **Nhập Folder ID / URL thủ công** (manual entry) and enter **Google Drive Folder ID / URL**, such as `https://drive.google.com/drive/folders/<authorized-folder-id>`. It must be owned by the OAuth user, authorized for the same app under `drive.file`, non-trashed, and writable. Manual mode does not create a folder or fall back to auto when the ID is invalid. Do not rerun the helper for every auto link.
+4. Each link stores its own child/manual destination; senders cannot choose it. Renaming a share does not rename its folder; deactivating or deleting a share does not delete Drive folders/files. Shares with upload history cannot be deleted; deactivate them instead. Share updates cannot change the destination.
+5. On a network or retryable failure, keep the tab open and use **Thử lại tạo link** (retry) once enabled. The UI retains the same payload/PIN and `Idempotency-Key` in memory; do not change title/PIN/mode for a retry. A pending request may already have created a folder without a link. The backend recovers with the saved ID, without allocating a replacement or compensating Drive deletion. Do not repeatedly retry an in-progress or quota-limited request.
+6. Before **Bắt đầu yêu cầu mới** (start a new request), refresh the list and inspect Drive: the old request may have succeeded. Reloading/closing the tab loses the UI key/retry state; cross-reload resume is not supported. Do not store the PIN/key in browser storage or dump requests. If the outcome remains uncertain, stop and follow [pending recovery](operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery), not manual folder/record deletion.
+
+**Pre-rollout live gate — separate approval required:** Using the same OAuth owner/app `drive.file` and approved parent, create an approved Unicode-named auto link; verify its child parent/owner and absence of a new `anyone` grant. Replay the same key using an approved test client to validate preallocated-ID behavior without dumping PINs/headers/capabilities. Test an already-authorized manual folder, then upload an approved small image and video through the link; check pause/resume/retry, Google `308`/`Range`/status queries, and backend-verified placement in the child. Mocks/bootstrap/health do not prove Google's fixed-ID folder-create support or browser CORS. If Google rejects fixed IDs, stop rollout for a design change, never blind POST or widen the scope. Do not save token/capability-bearing HAR/trace/logs or clean up Drive without approval. Without approval, report **“live gate not run”** and do not roll out automatically.
 
 ### 6. Run locally through Cloudflare Tunnel
 
@@ -229,5 +236,7 @@ Use the **built app**, not an exposed Vite dev server. The operator needs `cloud
 | `SETUP_WRITE_FAILED` / `SETUP_*_REQUIRES_REVIEW` | Kiểm tra output có sẵn/quyền file và Drive trước khi chạy lại; không tự xóa folder. | Inspect existing output/permissions and Drive before retrying; do not automatically delete folders. |
 | Bootstrap `INVALID_FOLDER` / `DRIVE_UNAVAILABLE`; helper `GOOGLE_REQUEST_FAILED` | Kiểm tra đúng owner My Drive, folder chưa xóa, cùng app có quyền `drive.file`, Drive API và mạng/quota. Folder cũ ngoài app cần task Picker riêng. | Check My Drive owner, non-trashed folder, same-app `drive.file` access, Drive API, and network/quota. Old folders outside app access need a separate Picker task. |
 | `DRIVE_AUTH_UNAVAILABLE` / `invalid_grant` upstream | Token có thể hết hạn/revoke, không chỉ do Testing 7 ngày. Kiểm tra consent status và cấp lại có giám sát; cập nhật runtime credentials rồi restart. | Tokens can expire/be revoked beyond the Testing seven-day case. Review consent status, reauthorize under supervision, update runtime credentials, and restart. |
+| Auto/manual create lỗi mạng hoặc retryable `CONFLICT` / `DRIVE_UNAVAILABLE` | Giữ tab, chờ nút retry rồi dùng cùng key/payload. Có thể đã có folder pending; không đổi key hoặc chạy helper để tạo lại. Sau reload kiểm danh sách/Drive và theo runbook. | Keep the tab open; wait for retry and reuse the same key/payload. A pending folder may exist; do not rotate the key or rerun the helper to recreate it. After reload, review the list/Drive and follow the runbook. |
+| Create `CONFLICT` không retryable | Không ép sửa marker/parent/name hoặc xóa record/folder; kiểm request có bị đổi payload/PIN hoặc share đã bị xóa. Dừng để điều tra riêng tư. | Do not force marker/parent/name changes or delete records/folders. Check for changed payload/PIN or a deleted share, then stop for private investigation. |
 | `FORBIDDEN_ORIGIN` / login lỗi sau đổi tunnel | Đối chiếu exact `APP_ORIGIN`, restart app, mở đúng hostname và đăng nhập lại. Không dùng origin cũ hoặc bỏ cookie `Secure`. | Check exact `APP_ORIGIN`, restart, browse the correct hostname, and sign in again. Do not use the old origin or remove cookie `Secure`. |
 | Browser PUT/CORS hoặc `Range` không hoạt động | Dừng rollout; kiểm tra request/response Google đã được che capability. Không coi bootstrap, Console origin hay tunnel là bằng chứng CORS. | Stop rollout and inspect Google requests/responses with capabilities redacted. Bootstrap, Console origin settings, and the tunnel do not prove CORS. |

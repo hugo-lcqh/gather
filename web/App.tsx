@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowUpRight, Folder, LockKeyhole } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowRight, ArrowUpRight, LockKeyhole } from 'lucide-react';
 import type { ShareDto } from '../shared/contracts';
 import { ApiClient, ApiError } from './api';
 import { AdminDashboard, safeError } from './AdminDashboard';
@@ -24,8 +25,19 @@ export interface AppProps { api?: ApiClient; path?: string; createMachine?: Mach
 export function App({ api: suppliedApi, path = window.location.pathname, createMachine = defaultMachineFactory }: AppProps) {
   const [api] = useState(() => suppliedApi ?? new ApiClient());
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [route, setRoute] = useState(path);
+  useEffect(() => { setRoute(path); }, [path]);
+  useEffect(() => {
+    const pop = () => setRoute(window.location.pathname);
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
+  }, []);
+  const isAdmin = /^\/admin(?:\/activity)?\/?$/u.test(route);
+  const activity = route.replace(/\/$/u, '') === '/admin/activity';
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
+  const [headerDestination, setHeaderDestination] = useState<HTMLDivElement | null>(null);
   let slug = '';
-  try { slug = decodeURIComponent(path.match(/^\/s\/([^/]+)\/?$/u)?.[1] ?? ''); } catch { /* Invalid route. */ }
+  try { slug = decodeURIComponent(route.match(/^\/s\/([^/]+)\/?$/u)?.[1] ?? ''); } catch { /* Invalid route. */ }
   function changeTheme(value: Theme) {
     setTheme(value);
     try { localStorage.setItem('team-drive-theme', value); } catch { /* Private browsing may deny storage. */ }
@@ -33,20 +45,26 @@ export function App({ api: suppliedApi, path = window.location.pathname, createM
   return <div className="app" data-theme={theme}>
     <a className="skip-link" href="#main">Đi đến nội dung</a>
     <header className="site-header">
-      <a className="wordmark" href="/" aria-label="Gather — trang chủ"><span className="brand-mark" aria-hidden="true">g.</span>gather<span className="wordmark-note">TEAM DRIVE</span></a>
-      <label className="theme-control">Giao diện<select aria-label="Giao diện" value={theme} onChange={(event) => changeTheme(event.target.value as Theme)}>
-        <option value="system">Tự động</option><option value="light">Sáng</option><option value="dark">Tối</option>
-      </select></label>
+      <div className="header-brand"><a className="wordmark logo" href="/" aria-label="Gather — trang chủ">gather<i className="brand-mark" aria-hidden="true" /><span className="wordmark-note">{isAdmin ? 'QUẢN TRỊ' : 'TEAM DRIVE'}</span></a>
+        {isAdmin && <nav className="tabs" aria-label="Quản trị">{[['/admin', 'Link chia sẻ'], ['/admin/activity', 'Hoạt động']].map(([href, label]) => <a key={href} href={href} aria-current={(href === '/admin/activity') === activity ? 'page' : undefined} onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault(); window.history.pushState(null, '', href); setRoute(href);
+        }}>{label}</a>)}</nav>}
+      </div>
+      <div className="header-actions"><div ref={setHeaderDestination} />
+        <div className="seg theme-control" role="group" aria-label="Giao diện">{(['system', 'light', 'dark'] as const).map((value, index) => <button key={value} type="button" aria-pressed={theme === value} onClick={() => changeTheme(value)}>{['Tự động', 'Sáng', 'Tối'][index]}</button>)}</div>
+        <div ref={setHeaderActions} />
+      </div>
     </header>
     <main id="main" tabIndex={-1}>
-      {path.replace(/\/$/u, '') === '/admin' ? <AdminView api={api} /> : slug ? <MemberView key={slug} api={api} slug={slug} createMachine={createMachine} /> :
+      {isAdmin ? <AdminView api={api} activity={activity} headerActions={headerActions} /> : slug ? <MemberView key={slug} api={api} slug={slug} createMachine={createMachine} headerDestination={headerDestination} /> :
         <section className="welcome"><p className="eyebrow">A LITTLE SPACE FOR BIG IDEAS</p><h1>Mọi khoảnh khắc.<br /><em>Một nơi lưu giữ.</em></h1><p>Mở link chia sẻ của nhóm để gửi ảnh và video, không cần tài khoản Google.</p><a className="button primary" href="/admin">Quản trị không gian <ArrowUpRight aria-hidden="true" /></a></section>}
     </main>
-    <footer className="site-footer"><span>Gather / Team Drive</span><span>Ảnh & video, nguyên bản.</span></footer>
+    <footer className="site-footer"><span>Ảnh & video, nguyên bản.</span><span>Gather / Team Drive</span></footer>
   </div>;
 }
 
-function MemberView({ api, slug, createMachine }: { api: ApiClient; slug: string; createMachine: MachineFactory }) {
+function MemberView({ api, slug, createMachine, headerDestination }: { api: ApiClient; slug: string; createMachine: MachineFactory; headerDestination: HTMLDivElement | null }) {
   const [share, setShare] = useState<ShareDto>();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -71,13 +89,15 @@ function MemberView({ api, slug, createMachine }: { api: ApiClient; slug: string
   }
   const unavailable = share && (!share.active || (share.expiresAt !== null && Date.parse(share.expiresAt) <= Date.now()));
   return <section className="member-layout">
-    <aside className="editorial">
+    {sender && share && headerDestination && createPortal(<span className="chip destination-chip">{share.title}</span>, headerDestination)}
+    {!sender && <aside className="editorial">
       <p className="eyebrow">KHÔNG GIAN CHIA SẺ</p>
-      <h1>Gửi những điều<br /><em>đáng lưu giữ.</em></h1>
+      <h1>Gửi những điều <em>đáng lưu giữ.</em></h1>
       <p>Ảnh từ buổi chụp. Video của cả hành trình. Đưa tất cả về cùng một nơi, với chất lượng nguyên bản.</p>
-      <div className="destination"><Folder aria-hidden="true" /><div><span>ĐANG GỬI ĐẾN</span><strong>{share?.title ?? 'Không gian của nhóm'}</strong></div></div>
-      <p className="editorial-note">Không cần đăng nhập Google.<br />Chỉ bạn và những file muốn chia sẻ.</p>
-    </aside>
+      <div className="destination-row"><div className="destination"><span>ĐANG GỬI ĐẾN</span><strong>{share?.title ?? 'Không gian của nhóm'}</strong></div>
+        <p className="editorial-note">Không cần đăng nhập Google.<br />Chỉ bạn và những file muốn chia sẻ.</p></div>
+      <div className="editorial-tiles" aria-hidden="true">{[1, 2, 3, 4].map((tile) => <div className={`tile tile-${tile}`} key={tile} />)}</div>
+    </aside>}
     <div className="upload-panel">
       {!share && !error && <p role="status">Đang mở không gian chia sẻ…</p>}
       {unavailable ? <Notice>Link này đã đóng hoặc hết hạn. Hãy liên hệ người gửi link.</Notice> : share && !sender ? <>
@@ -85,7 +105,7 @@ function MemberView({ api, slug, createMachine }: { api: ApiClient; slug: string
         <form onSubmit={enter} className="stack">
           <label>Tên người gửi<input required maxLength={100} autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Tên của bạn" /></label>
           {share.requiresPasscode && <label>Mã PIN<input type="password" required minLength={4} maxLength={256} autoComplete="off" aria-label="Mã PIN" value={pin} onChange={(event) => setPin(event.target.value)} aria-describedby="pin-help" /><small id="pin-help">Mã được cung cấp cùng link chia sẻ.</small></label>}
-          <button className="primary" disabled={busy || !name.trim()}>{busy ? 'Đang mở…' : 'Tiếp tục'}<ArrowUpRight aria-hidden="true" /></button>
+          <button className="primary" disabled={busy || !name.trim()}>{busy ? 'Đang mở…' : 'Tiếp tục'}<ArrowRight aria-hidden="true" /></button>
         </form>
       </> : share && sender ? <UploadWorkspace api={api} slug={slug} sender={sender} share={share} createMachine={createMachine} /> : null}
       <Notice>{error}</Notice>
@@ -94,7 +114,7 @@ function MemberView({ api, slug, createMachine }: { api: ApiClient; slug: string
   </section>;
 }
 
-function AdminView({ api }: { api: ApiClient }) {
+function AdminView({ api, activity, headerActions }: { api: ApiClient; activity: boolean; headerActions: HTMLDivElement | null }) {
   const [authenticated, setAuthenticated] = useState(false);
   const [checking, setChecking] = useState(true);
   const [password, setPassword] = useState('');
@@ -121,9 +141,10 @@ function AdminView({ api }: { api: ApiClient }) {
     finally { setBusy(false); }
   }
   return <section className="admin-layout">
-    <div className="admin-heading"><div><p className="eyebrow">GATHER / QUẢN TRỊ</p><h1>Không gian của nhóm.</h1></div>{authenticated && <button disabled={busy} onClick={() => { void logout(); }}>Đăng xuất</button>}</div>
+    {authenticated && headerActions && createPortal(<button disabled={busy} onClick={() => { void logout(); }}>Đăng xuất</button>, headerActions)}
+    {(!activity || !authenticated) && <div className="admin-heading"><div><p className="eyebrow">GATHER / QUẢN TRỊ</p><h1>Không gian của nhóm.</h1></div></div>}
     <Notice>{error}</Notice>
-    {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> : authenticated ? <AdminDashboard api={api} /> : <div className="login-panel"><LockKeyhole className="section-icon" aria-hidden="true" /><h2>Chào mừng trở lại.</h2><p className="muted">Đăng nhập để tạo và quản lý link nhận file.</p><form className="stack" onSubmit={login}><label>Mật khẩu Admin<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="primary" disabled={busy}>{busy ? 'Đang đăng nhập…' : 'Đăng nhập Admin'}<ArrowUpRight aria-hidden="true" /></button></form></div>}
+    {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> : authenticated ? <AdminDashboard api={api} activity={activity} /> : <div className="login-panel"><LockKeyhole className="section-icon" aria-hidden="true" /><h2>Chào mừng trở lại.</h2><p className="muted">Đăng nhập để tạo và quản lý link nhận file.</p><form className="stack" onSubmit={login}><label>Mật khẩu Admin<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="primary" disabled={busy}>{busy ? 'Đang đăng nhập…' : 'Đăng nhập Admin'}<ArrowUpRight aria-hidden="true" /></button></form></div>}
   </section>;
 }
 export default App;

@@ -26,7 +26,7 @@ Dùng `.env` riêng tư (quyền `0600`) hoặc runtime secret store. Không com
 | `APP_ORIGIN` | Exact scheme/host/port; không path, query, userinfo, fragment hoặc trailing slash. Public bắt buộc HTTPS. HTTP chỉ cho `localhost`, `127.0.0.1`, `[::1]`. |
 | `PORT` | Mặc định `3000`; các ví dụ Docker/tunnel bên dưới giữ port này. |
 | `DATABASE_PATH` | File persistent, không `:memory:`. Local nên dùng absolute path; Docker dùng `/app/data/uploader.sqlite` trên persistent named volume hoặc bind mount `./data` của Desktop. |
-| `DRIVE_FOLDER_ID` | Folder kiểm tra readiness, thuộc chủ OAuth và đã được cùng app cấp quyền `drive.file`. **Không ép mọi link dùng chung folder**; admin chọn đích cho từng link. Folder ID không phải permission. |
+| `DRIVE_FOLDER_ID` | **Parent cho auto-create và folder kiểm tra readiness**, thuộc chủ OAuth, đã được cùng app cấp quyền `drive.file`, chưa xóa và có `canAddChildren`. Mỗi link auto mới dùng một child trực tiếp riêng; manual có thể chọn folder khác qua cùng gate. “Team Uploads” chỉ là nhãn UI, không dùng để tìm parent theo tên. Folder ID không phải permission. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Client riêng và token của chủ My Drive, theo Google setup. Không nhập token rclone hoặc đồng thời cấu hình Service Account. |
 | `ADMIN_PASSWORD` | Ít nhất 14 ký tự, duy nhất cho deployment. |
 | `SESSION_PEPPER` | Secret độc lập ít nhất 32 bytes, giữ ổn định qua restart/restore. |
@@ -40,7 +40,9 @@ Dùng `.env` riêng tư (quyền `0600`) hoặc runtime secret store. Không com
 | Bản build local | `http://127.0.0.1:3000` |
 | Named tunnel production | `https://uploader.example.com` (thay domain đã duyệt) |
 
-Đổi env phải restart/recreate process/container. Không nới CORS/CSRF/CSP hay bỏ cookie `Secure` để chữa sai origin; nếu browser không hỗ trợ Secure cookie trên HTTP loopback thì dùng HTTPS tunnel để thử login.
+Đổi env phải restart/recreate process/container. Đổi `DRIVE_FOLDER_ID` chỉ áp dụng cho auto request mới và readiness; share cũ giữ `folder_id`, request pending giữ parent/ID snapshot cũ. Không chuyển đích hay tìm/reuse folder cùng tên. Parent/manual folder đều phải là **My Drive của chủ OAuth**: Editor-only, Shared Drive hoặc Service Account không thay thế gate owner/`drive.file`. Nếu parent nghiệp vụ không đáp ứng, dừng rollout để quyết định riêng, không tăng scope.
+
+Không nới CORS/CSRF/CSP hay bỏ cookie `Secure` để chữa sai origin; nếu browser không hỗ trợ Secure cookie trên HTTP loopback thì dùng HTTPS tunnel để thử login.
 
 ## 3. Local persistent host / Chạy trực tiếp Node
 
@@ -196,16 +198,42 @@ Theo [Google setup, bước 6](google-setup.md#6-chạy-local-qua-cloudflare-tun
 
 **DUY NHẤT 1 INSTANCE** ghi vào DB: không horizontal scaling, PM2 cluster, rolling update chồng process hoặc hai backend dùng chung SQLite/WAL. Nhiều volume riêng cũng không giải quyết process-local sessions/limiter hay reconciliation. Giữ nguyên `UPLOADER_INSTANCE_ID`, encryption key và pepper qua restart. Shares/uploads tồn tại trong DB; session đăng nhập trong bộ nhớ mất sau restart, người dùng phải đăng nhập lại. Không hứa queue browser tiếp tục sau reload.
 
+### 6.1 Migration và rollout / Migration and rollout
+
 Chiến lược hiện tại: **stop-before-start (recreate)** với maintenance window. Không blue/green hoặc canary đồng thời trên production DB; chỉ dùng staging độc lập với DB/credential/folder test đã được duyệt. Mở app trên bản sao DB production có thể chạy reconciliation tới Google: restore drill mặc định offline, không khởi chạy runtime với credential production.
+
+Auto-create thêm **migration 3** (`server/schema-v3.sql`) cho bảng STRICT `share_creation_requests`; migration additive chạy khi mở DB, không rewrite shares/uploads cũ. Docker image phải có cả ba file SQL (Dockerfile đã copy `schema-v3.sql`). **Backup DB đã kiểm chứng trước lần start bản mới đầu tiên**: binary cũ chỉ hỗ trợ schema 1/2 sẽ từ chối DB version 3, kể cả chưa tạo auto link. Rollback không chỉ đổi image, không drop bảng hoặc sửa `schema_migrations` để lách kiểm tra. Nếu schema không tương thích, chọn forward fix hoặc restore pre-migration backup có phê duyệt theo mục 7; restore mất mọi write sau snapshot, kể cả request idempotency đã lưu, và không hoàn tác folder/file Drive.
 
 1. Build/kiểm tra image mới trước, lưu digest image cũ, schema version và tham chiếu phiên bản secret (không ghi giá trị secret). Thông báo bảo trì, chặn traffic mới ở edge, cho request đang chạy hoàn tất; dừng ingress không thu hồi resumable capability đã cấp cho browser.
 2. Tạo online backup đã kiểm chứng theo mục 7. Nếu yêu cầu recovery point ngay lúc cutover, quiesce uploads, stop app rồi tạo thêm backup từ DB đã dừng; không cho hai app mở cùng DB.
 3. Dừng process cũ với SIGTERM, chờ đóng DB/maintenance. Compose: `docker compose stop -t 35 uploader`. Nếu shutdown timeout, kiểm tra recovery trong maintenance trước khi tiếp tục; không giả định đã drain sạch.
 4. Đổi image tag/digest trong Compose, giữ volume/keys, rồi `docker compose up -d --no-build uploader`. Với local Node dùng release cũ/mới nhưng cùng absolute DB path; service manager phải stop trước start.
-5. Chỉ mở lại traffic sau `/health/live` và `/health/ready` đạt yêu cầu, login lại được, shares/uploads vẫn còn. Health chưa thay browser/live gate.
+5. Chỉ mở lại traffic sau `/health/live` và `/health/ready` đạt yêu cầu, login lại được, shares/uploads vẫn còn và hoàn tất live gate được duyệt ở mục 6.3. Health chưa thay browser/live gate.
 6. **Rollback:** chặn ingress, stop bản mới trước; chỉ chạy image cũ trên DB hiện tại nếu schema tương thích. Không downgrade schema mù (runtime từ chối schema mới hơn). Nếu không tương thích, restore backup sang **volume mới** bằng mục 7, giữ nguyên volume lỗi để điều tra, trỏ image cũ vào DB/keys đúng phiên bản rồi kiểm tra offline/health trước khi mở traffic.
 
 Rollback DB mất thay đổi sau thời điểm backup và không rollback file đã tồn tại trên Google. Đối chiếu upload IDs/state với Drive trước khi retry để tránh trùng; không tự xóa file hay reset trạng thái. Không rotate encryption key tùy tiện; DB thiếu key cũ không giải mã được capability. Chuyển blue/green/canary chỉ sau ADR shared durable state + scheduler/locking.
+
+### 6.2 Phục hồi yêu cầu tạo link / Pending recovery
+
+**Phạm vi:** UI mặc định auto; manual là lựa chọn **Nhập Folder ID / URL thủ công** cho folder đã qua gate, không phải fallback tự động khi auto lỗi. Mỗi yêu cầu mới khác key có folder riêng dù trùng tên. Rename share không rename folder; deactivate/xóa share không xóa folder/file. API chặn xóa share có lịch sử upload; cập nhật share không đổi destination. Không cleanup Drive tự động.
+
+UI gửi `Idempotency-Key` UUID-v4 cho cả auto và manual. Auto bắt buộc key; manual legacy không key vẫn được hỗ trợ nhưng **không có bảo đảm idempotency**. Backend lưu snapshot trong `share_creation_requests`, gồm parent/child ID và PIN hash, không PIN thô. Child ID được persist trước Drive POST; chỉ publish share sau khi folder đã được xác minh và transaction hoàn tất. Vì vậy folder có thể tồn tại khi record còn `pending`, nhưng chưa có link usable/listed. Timer maintenance upload **không tự tiếp tục pending share creation**; cần retry đúng request.
+
+1. **Timeout/mất response/503 retryable:** giữ tab, dùng **Thử lại tạo link** khi nút được bật; UI giữ nguyên key, payload và PIN trong memory, không retry vô hạn. Retry dùng saved parent/ID, verify folder đã có rồi hoàn tất, không cấp ID mới hoặc xóa bù. Đổi parent env không sửa một pending request. Nếu parent cũ mất quyền, khôi phục quyền/credentials theo phê duyệt thay vì retarget.
+2. **409 đang xử lý:** tuân thủ `retryAfterMs`/`Retry-After` (in-progress conflict gợi ý 2 giây). Lease backend là 60 giây; sau crash có thể phải chờ lease hết. Không chạy request song song hoặc đổi key để vượt lease; route tạo share giới hạn 5 request/phút.
+3. **Lỗi không retryable:** quota cần xử lý dung lượng trước; auth cần kiểm consent/token; owner/permission hoặc folder mismatch cần điều tra. Cùng key nhưng payload/PIN khác, folder sai parent/name/owner/app marker, hoặc replay share đã xóa đều fail closed `CONFLICT`; không adopt, move, rename hoặc xóa folder để ép thành công. Replay completed trả share hiện tại, không tạo lại share đã xóa.
+4. **Reload/đóng tab hoặc muốn sửa thông tin:** UI mất pending key/PIN sau reload, không có browser storage hay resume xuyên reload. Trước **Bắt đầu yêu cầu mới**, dùng **Làm mới danh sách** và kiểm Drive dưới quyền operator; request cũ có thể đã thành công. Không coi folder cùng tên là bằng chứng cùng request. Nếu không biết key/payload cũ, không dựng lại từ phỏng đoán và không blind create; dừng để operator/maintainer đối chiếu snapshot DB/Drive riêng tư.
+5. **Điều tra pending:** tạo backup WAL-safe trước. Chỉ kiểm tra read-only có mục tiêu trên DB bằng công cụ operator được duyệt: state/lease, saved request/share ID, parent/folder ID và app markers trên Drive. Không `SELECT *`, dump DB/PIN hash/request body/token hoặc đưa ID thật vào ticket/log/chat. V1 không có CLI/UI resume sau reload hay nút abandon; không sửa/xóa record, reset lease/ID, mark completed thủ công hoặc tạo link vào một pending folder. Nếu không còn request gốc để replay, giữ record/folder và chuyển maintainer lập phương án có phê duyệt.
+
+Giữ `UPLOADER_INSTANCE_ID` ổn định: auto recovery xác minh marker instance hiện tại cùng request/parent/name/owner. V1 không có TTL/cleanup cho pending **hoặc completed** records; completed records là tombstone chống replay tạo lại, kể cả sau xóa share. Theo dõi tăng trưởng DB/WAL và tuổi/số lượng pending bằng kiểm tra riêng tư; không prune bảng như cách giảm dung lượng. Snapshot restore có thể làm mất tombstone/ID mới hơn backup: đối chiếu Drive trước tạo lại để tránh folder/link trùng.
+
+### 6.3 Live approval gate / Phê duyệt thao tác Google thật
+
+Không tự chạy live test trong CI hoặc coi mocks là xác nhận Google. Owner phải phê duyệt rõ việc tạo folder/file, parent, tên thử và origin; cleanup là quyền riêng. Dùng cùng OAuth owner/app `drive.file`, không tăng scope hoặc tạo public permission:
+
+- Tạo một auto link tên Unicode đã duyệt; kiểm child trực tiếp đúng parent/owner và không có `anyone` grant mới. Replay cùng key bằng client kiểm thử đã duyệt để kiểm fixed/preallocated-ID support và cùng share/folder; không dump auth headers/PIN/capability. Nếu Google từ chối fixed-ID folder create, **dừng rollout để sửa thiết kế**, không fallback blind POST.
+- Kiểm manual folder đã được app cấp quyền; upload ảnh nhỏ và video được duyệt từ `APP_ORIGIN` thật, kiểm Google PUT/CORS/308/Range, pause/resume/retry và backend xác minh đúng child. Bytes vẫn đi browser → Google.
+- Không lưu HAR/trace/log có secret/capability, không tự xóa folder/file. Báo riêng kết quả live; khi chưa được duyệt/chưa chạy phải ghi **“live gate not run”** và không rollout tự động. Bootstrap/readiness chỉ kiểm metadata/quyền, không chứng minh workflow fixed-ID hay browser upload.
 
 ## 7. Backup & restore SQLite / Disaster recovery
 

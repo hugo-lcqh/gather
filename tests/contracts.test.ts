@@ -3,7 +3,7 @@ import {
   ALLOWED_MIME_TYPES, MAX_FILE_BYTES, ContractValidationError,
   completeUploadRequestSchema, createShareRequestSchema, createUploadRequestSchema,
   idempotencyKeySchema, loginRequestSchema, legacyMemberLoginRequestSchema, memberUploadRequestSchema,
-  normalizeFileName, unlockShareRequestSchema, updateShareRequestSchema,
+  normalizeFileName, normalizeFolderName, unlockShareRequestSchema, updateShareRequestSchema,
   adminMonitoredUploadDtoSchema, adminUploadsQuerySchema, adminUploadsResponseSchema,
   analyticsQuerySchema, analyticsResponseSchema, apiErrorResponseSchema, authResponseSchema, driveStatusQuerySchema,
   driveStatusResponseSchema, observedUploadDtoSchema, sessionResponseSchema,
@@ -200,6 +200,72 @@ describe('Admin share contracts', () => {
     expect(createShareRequestSchema.parse({ ...valid, passcode: '1234', maxFileBytes: 100, expiresAt: null })).toMatchObject({ passcode: '1234', maxFileBytes: 100, expiresAt: null });
     expect(updateShareRequestSchema.parse({ passcode: null, active: false })).toEqual({ passcode: null, active: false });
     expect(updateShareRequestSchema.parse({ expiresAt: '2026-12-01T00:00:00.000Z' })).toEqual({ expiresAt: '2026-12-01T00:00:00.000Z' });
+  });
+  it('accepts explicit auto/manual modes while preserving legacy manual output', () => {
+    expect(createShareRequestSchema.parse({ ...valid, folderMode: 'manual' })).toEqual({ title: 'Team upload', folderMode: 'manual', folderId: valid.folderId });
+    const auto = { title: 'Ngày hội gia đình 2026', folderMode: 'auto', passcode: '1234', maxFileBytes: 100, expiresAt: later };
+    expect(createShareRequestSchema.parse(auto)).toEqual(auto);
+    expect(createShareRequestSchema.parse({ title: ' Team ', folderMode: 'auto' })).toEqual({ title: 'Team', folderMode: 'auto' });
+  });
+  it('rejects missing, unknown or conflicting modes and destinations', () => {
+    for (const body of [
+      { title: 'Team' }, { title: 'Team', folderMode: 'manual' },
+      { ...valid, folderMode: 'auto' },
+      { title: 'Team', folderMode: 'auto', folderId: undefined },
+      { title: 'Team', folderMode: 'auto', folderId: null },
+      { title: 'Team', folderMode: 'auto', folderId: '' },
+      ...['AUTO', 'unknown', '', null, undefined, 1, ['auto']].map((folderMode) => ({ ...valid, folderMode })),
+    ]) {
+      expect(createShareRequestSchema.safeParse(body).success).toBe(false);
+    }
+    for (const field of ['parentId', 'credentials', 'url', 'folderName', 'Idempotency-Key']) {
+      for (const body of [valid, { title: 'Team', folderMode: 'auto' }]) {
+        expect(createShareRequestSchema.safeParse({ ...body, [field]: 'injected' }).success).toBe(false);
+      }
+    }
+    expect(updateShareRequestSchema.safeParse({ folderMode: 'auto' }).success).toBe(false);
+  });
+  it('bounds manual IDs to 200 ASCII identifier characters without accepting URLs', () => {
+    for (const folderMode of [undefined, 'manual']) {
+      const body = { title: 'Team', ...(folderMode ? { folderMode } : {}) };
+      for (const folderId of ['a', 'A_z-09', 'a'.repeat(200)]) {
+        expect(createShareRequestSchema.parse({ ...body, folderId }).folderId).toBe(folderId);
+      }
+      for (const folderId of ['', 'a'.repeat(201), 'a'.repeat(256), ' id ', 'café', 'folder/id', 'folder\\id', 'https://drive.google.com/drive/folders/id', null, undefined, ['id']]) {
+        expect(createShareRequestSchema.safeParse({ ...body, folderId }).success).toBe(false);
+      }
+    }
+  });
+  it('shares trim/NFC auto-name normalization without changing manual title semantics', () => {
+    const raw = '  Ngày hội 😀 "Team"  ';
+    const normalized = raw.trim().normalize('NFC');
+    expect(normalizeFolderName(raw)).toBe(normalized);
+    expect(createShareRequestSchema.parse({ title: raw, folderMode: 'auto' }).title).toBe(normalized);
+    expect(createShareRequestSchema.parse({ ...valid, title: raw }).title).toBe(raw.trim());
+    for (const title of ['.', '..', 'folder/name', 'folder\\name']) {
+      expect(createShareRequestSchema.parse({ ...valid, title }).title).toBe(title);
+    }
+    expect(normalizeFolderName('😀'.repeat(100))).toHaveLength(200);
+    expect(normalizeFolderName('a'.repeat(200))).toHaveLength(200);
+  });
+  it('rejects invalid auto names before or after NFC and controls in all titles', () => {
+    for (const title of ['', '   ', '.', '..', ' . ', ' .. ', 'folder/name', 'folder\\name', 'a'.repeat(201), '😀'.repeat(101), 'é'.repeat(101), '̈́'.repeat(101), null, undefined, 1]) {
+      expect(() => normalizeFolderName(title)).toThrow(ContractValidationError);
+      expect(createShareRequestSchema.safeParse({ title, folderMode: 'auto' }).success).toBe(false);
+    }
+    for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
+      const title = `Team${String.fromCharCode(code)}`;
+      expect(() => normalizeFolderName(title)).toThrow(ContractValidationError);
+      expect(createShareRequestSchema.safeParse({ title, folderMode: 'auto' }).success).toBe(false);
+      expect(createShareRequestSchema.safeParse({ ...valid, title }).success).toBe(false);
+      expect(updateShareRequestSchema.safeParse({ title }).success).toBe(false);
+    }
+  });
+  it('validates common fields in auto mode as strictly as manual mode', () => {
+    const auto = { title: 'Team', folderMode: 'auto' };
+    for (const fields of [{ passcode: '' }, { passcode: null }, { maxFileBytes: 0 }, { maxFileBytes: '100' }, { expiresAt: 'tomorrow' }, { expiresAt: undefined }]) {
+      expect(createShareRequestSchema.safeParse({ ...auto, ...fields }).success).toBe(false);
+    }
   });
   it('does not accept hashes, caller-assigned slugs or folder changes', () => {
     for (const field of ['passcodeHash', 'slug', 'id', 'createdAt', 'active']) {

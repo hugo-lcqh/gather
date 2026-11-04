@@ -114,7 +114,7 @@ export class ApiClient {
     finally { this.csrfToken = undefined; }
   }
   listShares(signal?: AbortSignal): Promise<ListSharesResponse> { return this.request('/api/admin/shares', 'GET', undefined, signal); }
-  createShare(input: CreateShareRequest): Promise<CreateShareResponse> { return this.request('/api/admin/shares', 'POST', input); }
+  createShare(input: CreateShareRequest, key?: string): Promise<CreateShareResponse> { return this.request('/api/admin/shares', 'POST', input, undefined, key); }
   updateShare(id: string, input: UpdateShareRequest): Promise<UpdateShareResponse> { return this.request(`/api/admin/shares/${segment(id)}`, 'PATCH', input); }
   deleteShare(id: string): Promise<void> { return this.request(`/api/admin/shares/${segment(id)}`, 'DELETE', {}); }
   listShareUploads(id: string, signal?: AbortSignal): Promise<ListUploadsResponse> { return this.request(`/api/admin/shares/${segment(id)}/uploads`, 'GET', undefined, signal); }

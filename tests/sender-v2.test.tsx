@@ -49,7 +49,7 @@ describe('sender v2 batch summary', () => {
     expect(metric('Đã truyền / tổng dung lượng')).toHaveTextContent('0 B / 0 B');
     expect(metric('Tốc độ dữ liệu xác nhận')).toHaveTextContent('— MB/s');
     expect(metric('Thời gian còn lại (ETA)')).toHaveTextContent('—');
-    expect(screen.getByRole('combobox', { name: 'Số luồng upload đồng thời' })).toHaveValue('3');
+    expect(within(screen.getByRole('group', { name: 'Số luồng upload đồng thời' })).getByRole('button', { name: '3 luồng' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Xóa đợt đã kết thúc' })).toBeDisabled();
     const live = screen.getByRole('status', { name: 'Trạng thái đợt tải' });
     expect(live).toHaveAttribute('aria-live', 'polite');
@@ -135,13 +135,14 @@ describe('sender v2 batch summary', () => {
 
   it('offers all concurrency levels without replacing the machine or losing focus', () => {
     const { machine } = fixture([item('one', 100, 'uploading')]);
-    const select = screen.getByRole('combobox', { name: 'Số luồng upload đồng thời' });
-    select.focus();
+    const group = screen.getByRole('group', { name: 'Số luồng upload đồng thời' });
     for (const value of [4, 2, 1, 3]) {
-      fireEvent.change(select, { target: { value: String(value) } });
+      const button = within(group).getByRole('button', { name: `${value} luồng` });
+      button.focus();
+      fireEvent.click(button);
       expect(machine.setConcurrency).toHaveBeenLastCalledWith(value);
-      expect(select).toHaveValue(String(value));
-      expect(select).toHaveFocus();
+      expect(button).toHaveAttribute('aria-pressed', 'true');
+      expect(button).toHaveFocus();
     }
     expect(screen.getByRole('button', { name: 'Tạm dừng one.jpg' })).toBeInTheDocument();
   });

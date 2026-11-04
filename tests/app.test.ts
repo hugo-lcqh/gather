@@ -44,7 +44,7 @@ async function login() {
 
 describe('same-origin composition', () => {
   it('serves entrypoint and static assets with restrictive security headers', async () => {
-    for (const route of ['/', '/admin', '/admin/', '/s/share-slug', '/s/share-slug/']) {
+    for (const route of ['/', '/admin', '/admin/', '/admin/activity', '/admin/activity/', '/s/share-slug', '/s/share-slug/']) {
       const response = await request(app).get(route).expect(200);
       expect(response.text).toContain('SPA fixture');
       expect(response.headers['content-security-policy']).toContain("connect-src 'self' https://www.googleapis.com");
@@ -129,7 +129,7 @@ describe('same-origin composition', () => {
   });
 
   it('loads schema v2 before the app can serve requests', () => {
-    expect(db.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(db.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     expect(db.connection.prepare('PRAGMA table_info(uploads)').all()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'sender_id' })]));
   });
 

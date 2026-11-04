@@ -83,6 +83,96 @@ const test = base.extend<{ app: Harness }>({
     }
   },
 });
+test('design: segmented themes, responsive screens, SPA history and activity-only polling', async ({ page, app }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const share = app.share('Hậu trường buổi chụp');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.goto(`${app.origin}/s/${share.slug}`);
+  await expect(page.getByRole('group', { name: 'Giao diện', exact: true })).toBeVisible();
+  await expect(page.locator('.tile')).toHaveCount(4);
+  await expect(page.locator('.brand-mark')).toHaveCSS('width', '13px');
+  await expect(page.locator('.upload-panel h2')).toHaveCSS('font-size', '40px');
+  await page.screenshot({ path: test.info().outputPath('01-lam-quen.png'), fullPage: true });
+  for (const width of [768, 600, 400, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('.app')).toHaveCSS('background-color', 'rgb(17, 20, 18)');
+  await page.getByRole('button', { name: 'Sáng', exact: true }).click();
+  await expect(page.locator('.app')).toHaveCSS('background-color', 'rgb(239, 238, 232)');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Sáng', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Tự động', exact: true }).click();
+  await expect(page.locator('.app')).toHaveCSS('background-color', 'rgb(17, 20, 18)');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('.app')).toHaveCSS('background-color', 'rgb(239, 238, 232)');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await enter(page, app, share, 'Minh Anh');
+  await expect(page.locator('.destination-chip')).toHaveText(share.title);
+  await expect(page.locator('.batch-percent')).toHaveCSS('font-size', '96px');
+  await expect(page.locator('.batch-summary')).toHaveCSS('background-color', 'rgb(17, 20, 18)');
+  await page.screenshot({ path: test.info().outputPath('02-gui-file.png'), fullPage: true });
+  await page.goto(`${app.origin}/admin`);
+  await page.getByLabel('Mật khẩu Admin').fill(app.password);
+  await page.getByRole('button', { name: 'Đăng nhập Admin', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Tạo link mới' })).toBeVisible();
+  await expect(page.locator('.site-header').getByRole('button', { name: 'Đăng xuất' })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('03-admin-link.png'), fullPage: true });
+  for (const width of [768, 600, 400, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
+  await expect(page).toHaveURL(`${app.origin}/admin/activity`);
+  await expect(stat(page, 'Tổng file')).toHaveText('0');
+  await page.screenshot({ path: test.info().outputPath('04-admin-hoat-dong.png'), fullPage: true });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Tổng quan upload' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Tạo link mới' })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'Tổng quan upload' })).toBeVisible();
+  await page.clock.install();
+  await page.getByRole('link', { name: 'Link chia sẻ', exact: true }).click();
+  let polls = 0;
+  page.on('request', (request) => { if (/\/api\/admin\/(analytics|uploaders|uploads|drive-status)/u.test(request.url())) polls++; });
+  await page.clock.runFor(30_000);
+  expect(polls).toBe(0);
+  await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
+  await expect.poll(() => polls).toBeGreaterThanOrEqual(4);
+  await page.getByRole('button', { name: 'Tối', exact: true }).click();
+  await page.screenshot({ path: test.info().outputPath('04-admin-dark.png'), fullPage: true });
+  for (const theme of ['Sáng', 'Tối']) {
+    await page.getByRole('button', { name: theme, exact: true }).click();
+    const contrasts = await page.locator('.app').evaluate((element) => {
+      const luminance = (color: string) => {
+        const channels = color.match(/\d+/gu)!.slice(0, 3).map(Number).map((value) => {
+          const c = value / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+        });
+        return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+      };
+      return ['.admin-insights header h1', '.admin-insights header .muted', '.admin-stats dd', '.admin-stats dt', '.tabs a[aria-current]', '.admin-drive-state', '.admin-panel:has(#drive-heading) > .muted'].map((selector) => {
+        const node = element.querySelector(selector)!;
+        let surface: Element | null = node;
+        let background = 'rgba(0, 0, 0, 0)';
+        while (surface && background === 'rgba(0, 0, 0, 0)') { background = getComputedStyle(surface).backgroundColor; surface = surface.parentElement; }
+        const foreground = luminance(getComputedStyle(node).color);
+        const back = luminance(background);
+        return { selector, ratio: (Math.max(foreground, back) + .05) / (Math.min(foreground, back) + .05) };
+      });
+    });
+    for (const { selector, ratio } of contrasts) expect(ratio, `${theme}: ${selector}`).toBeGreaterThanOrEqual(4.5);
+  }
+  for (const width of [768, 600, 400, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  expect(errors).toEqual([]);
+});
+
 const mediaPattern = 'https://www.googleapis.com/upload/drive/v3/files?upload_id=*';
 const file = (name: string, bytes = 1024) => ({ name, mimeType: name.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg', buffer: Buffer.alloc(bytes, 1) });
 async function googleOK(page: Page) {
@@ -92,6 +182,8 @@ async function login(page: Page, app: Harness) {
   await page.goto(`${app.origin}/admin`);
   await page.getByLabel('Mật khẩu Admin').fill(app.password);
   await page.getByRole('button', { name: 'Đăng nhập Admin', exact: true }).click();
+  await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
+  await expect(page).toHaveURL(`${app.origin}/admin/activity`);
   await expect(page.getByRole('heading', { name: 'Tổng quan upload' })).toBeVisible();
 }
 async function enter(page: Page, app: Harness, share: ShareRecord, name = 'QA sender', pin?: string) {
@@ -185,13 +277,13 @@ test('AC-S1/S2: six deferred files, default three, live concurrency change, isol
   });
   try {
     await enter(page, app, share);
-    await expect(page.getByLabel('Số luồng upload đồng thời')).toHaveValue('3');
+    await expect(page.getByRole('button', { name: '3 luồng', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(Array.from({ length: 6 }, (_, i) => file(`six-${i}.jpg`)));
     await expect.poll(() => started.size).toBe(3);
     await expect(summary(page).getByLabel('Số file theo trạng thái')).toContainText('Đang chờ: 3');
-    await page.getByLabel('Số luồng upload đồng thời').selectOption('1');
+    await page.getByRole('button', { name: '1 luồng', exact: true }).click();
     expect(started.size).toBe(3);
-    await page.getByLabel('Số luồng upload đồng thời').selectOption('4');
+    await page.getByRole('button', { name: '4 luồng', exact: true }).click();
     await expect.poll(() => started.size).toBe(4);
     media.release();
     // The client-failed file retains its server reservation; three verifying files fill the sender cap of four.
@@ -281,7 +373,7 @@ test('AC-S2: 1 MiB plus 9 MiB is byte weighted, sequentially chunked and capped 
   });
   try {
     await enter(page, app, app.share());
-    await page.getByLabel('Số luồng upload đồng thời').selectOption('2');
+    await page.getByRole('button', { name: '2 luồng', exact: true }).click();
     await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles([file('small.jpg', 1024 ** 2), file('large.mp4', 9 * 1024 ** 2)]);
     await expect(page.locator('.file-row').filter({ hasText: 'small.jpg' })).toContainText('Đã lưu vào Drive');
     await expect(overall(page)).toHaveAttribute('aria-valuenow', '10');
@@ -328,7 +420,7 @@ test('AC-S3: fifty files finish through four slots without legacy issue limit; t
   await googleOK(page);
   await page.route('**/api/uploads/*/progress', (route) => route.abort('connectionfailed'));
   await enter(page, app, app.share());
-  await page.getByLabel('Số luồng upload đồng thời').selectOption('4');
+  await page.getByRole('button', { name: '4 luồng', exact: true }).click();
   await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(Array.from({ length: 50 }, (_, i) => file(`batch-${i}.jpg`, 8)));
   await expect(overall(page)).toHaveAttribute('aria-valuenow', '100', { timeout: 20_000 });
   await expect(summary(page)).toContainText('Đã lưu: 50');
@@ -370,7 +462,7 @@ test('AC-S1/SEC1: pause/resume/cancel retains one upload ID and cancellation sta
   await page.route(mediaPattern, async (route) => { await media.promise; await route.fulfill({ status: 200, body: '{}' }).catch(() => {}); });
   try {
     await enter(page, app, app.share());
-    await page.getByLabel('Số luồng upload đồng thời').selectOption('1');
+    await page.getByRole('button', { name: '1 luồng', exact: true }).click();
     await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles([file('pause.jpg'), file('cancel.jpg')]);
     await expect.poll(() => app.metadata.size).toBe(1);
     await page.getByRole('button', { name: 'Tạm dừng pause.jpg', exact: true }).click();
@@ -410,9 +502,9 @@ test('AC-A4/UX1: 360px keyboard, light/dark, reduced motion/forced colors and sc
   const denied = app.share('Permission denied scope', 'forbidden-folder');
   seed(app, denied, '<script>synthetic sender</script>', randomUUID());
   await login(page, app);
-  await page.getByLabel('Giao diện', { exact: true }).selectOption('light');
+  await page.getByRole('button', { name: 'Sáng', exact: true }).click();
   await noOverflow(page);
-  await page.getByLabel('Giao diện', { exact: true }).selectOption('dark');
+  await page.getByRole('button', { name: 'Tối', exact: true }).click();
   await noOverflow(page);
   await expect(page.getByText(/Thư mục mặc định \(không phải mọi link\)/)).toBeVisible();
   await expect(page.getByText(/Dung lượng đã dùng \/ còn lại: chưa biết/)).toBeVisible();
@@ -425,12 +517,11 @@ test('AC-A4/UX1: 360px keyboard, light/dark, reduced motion/forced colors and sc
   await noOverflow(page);
   const sender = app.share('Mobile sender');
   await enter(page, app, sender);
-  const concurrency = page.getByLabel('Số luồng upload đồng thời');
+  const concurrency = page.getByRole('button', { name: '2 luồng', exact: true });
   await concurrency.focus();
-  await concurrency.press('Home');
-  await concurrency.press('ArrowDown');
   await concurrency.press('Enter');
   await expect(concurrency).toBeFocused();
+  await expect(concurrency).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('status', { name: 'Trạng thái đợt tải' })).toHaveAttribute('aria-live', 'polite');
   await expect(overall(page)).toHaveAttribute('aria-valuetext', /0%/u);
   await noOverflow(page);

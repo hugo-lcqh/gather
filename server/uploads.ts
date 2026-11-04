@@ -7,6 +7,8 @@ import type { AdmissionLimits, ShareRecord, UploadRecord, UpdateShareInput } fro
 import { GoogleDriveError } from './google.js';
 import type { GoogleDriveAdapter, UploadMetadata } from './google.js';
 import { createRateLimiter, originGuard } from './security.js';
+import { ShareCreationError } from './share-creation.js';
+import type { ShareCreationService } from './share-creation.js';
 import { SessionCipher, adminShareDto, adminUploadDto, shareDto, uploadDto } from './upload-store.js';
 import { CHUNK_SIZE_BYTES, ContractValidationError, completeUploadRequestSchema, createShareRequestSchema,
   idempotencyKeySchema, memberUploadRequestSchema, unlockShareRequestSchema, updateShareRequestSchema, uuidV4Schema } from '../shared/contracts.js';
@@ -157,8 +159,10 @@ export class UploadService {
 }
 
 /** Mount at /api. All endpoints are metadata-only JSON, never multipart or media PUTs. */
-export function createUploadsRouter(options: { service: UploadService; auth: AuthService; appOrigin: string }): Router {
-  const { service, auth, appOrigin } = options;
+export function createUploadsRouter(options: {
+  service: UploadService; auth: AuthService; appOrigin: string; shareCreation?: Pick<ShareCreationService, 'create'>;
+}): Router {
+  const { service, auth, appOrigin, shareCreation } = options;
   const db = service.db;
   const router = Router();
   router.use(originGuard(appOrigin));
@@ -179,9 +183,22 @@ export function createUploadsRouter(options: { service: UploadService; auth: Aut
   };
   const admin = auth.requireAdmin();
   const unlockLimit = createRateLimiter({ limit: 5 });
+  const shareCreateLimit = createRateLimiter({ limit: 5, windowMs: 60_000 });
   router.get('/admin/shares', admin, (_req, res) => res.json({ shares: db.listShares().map(adminShareDto) }));
-  router.post('/admin/shares', admin, async (req, res) => {
+  router.post('/admin/shares', admin, shareCreateLimit, async (req, res) => {
     const input = createShareRequestSchema.parse(req.body);
+    // Inspect raw headers as Node may combine duplicate header values into one string.
+    const keyHeaders = req.rawHeaders.filter((name, index) => index % 2 === 0 && name.toLowerCase() === 'idempotency-key');
+    if (keyHeaders.length > 1) throw new UploadError(400, 'INVALID_REQUEST');
+    const header = req.headers['idempotency-key'];
+    const key = header === undefined && input.folderMode !== 'auto' ? undefined : idempotencyKeySchema.parse(header);
+    if (input.folderMode === 'auto' || key !== undefined) {
+      if (!shareCreation) throw new UploadError(503, 'DRIVE_UNAVAILABLE', true);
+      const share = await shareCreation.create(input, key!);
+      res.status(201).json(adminShareDto(share));
+      return;
+    }
+    // Legacy manual clients without a key retain their non-idempotent workflow.
     await service.drive.checkFolderAccess(input.folderId);
     const share = db.createShare({ title: input.title, folder_id: input.folderId,
       passcode_hash: input.passcode === undefined ? null : await hashPin(input.passcode),
@@ -248,12 +265,13 @@ export function createUploadsRouter(options: { service: UploadService; auth: Aut
   });
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     let mapped = new UploadError(503, 'DRIVE_UNAVAILABLE', true);
-    if (error instanceof UploadError) mapped = error;
+    if (error instanceof UploadError || error instanceof ShareCreationError) mapped = error;
     else if (error instanceof ContractValidationError || error instanceof RangeError) mapped = new UploadError(400, 'INVALID_REQUEST');
     else if (error instanceof DatabaseConflictError) mapped = new UploadError(error.code === 'CAPACITY_EXCEEDED' ? 429 : error.code === 'NOT_FOUND' ? 404 : 409, error.code, error.code === 'CAPACITY_EXCEEDED');
     else if (error instanceof GoogleDriveError) {
-      const code: ErrorCode = ['INVALID_FOLDER', 'INVALID_UPLOAD_URL'].includes(error.code) ? 'DRIVE_UNAVAILABLE' : error.code as ErrorCode;
-      mapped = new UploadError(error.code === 'UPLOAD_MISMATCH' ? 409 : error.code === 'INVALID_FOLDER' ? 400 : 503, code, error.retryable);
+      const code: ErrorCode = error.code === 'FOLDER_MISMATCH' ? 'CONFLICT'
+        : ['INVALID_FOLDER', 'INVALID_UPLOAD_URL'].includes(error.code) ? 'DRIVE_UNAVAILABLE' : error.code as ErrorCode;
+      mapped = new UploadError(['UPLOAD_MISMATCH', 'FOLDER_MISMATCH'].includes(error.code) ? 409 : error.code === 'INVALID_FOLDER' ? 400 : 503, code, error.retryable);
     }
     const retryable = mapped.retryable || mapped.status === 429;
     if (retryable) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(mapped.retryAfterMs / 1000))));

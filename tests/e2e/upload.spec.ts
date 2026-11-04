@@ -10,6 +10,8 @@ import request from 'supertest';
 import { createApp } from '../../server/app.js';
 import { AuthService, hashPin } from '../../server/auth.js';
 import { UploaderDatabase } from '../../server/db.js';
+import { ShareCreationStore } from '../../server/share-creation-store.js';
+import { ShareCreationService } from '../../server/share-creation.js';
 import { SessionCipher } from '../../server/upload-store.js';
 import { UploadService } from '../../server/uploads.js';
 import type { UploadMetadata } from '../../server/google.js';
@@ -41,6 +43,9 @@ async function startE2ETestServer(): Promise<TestServerContext> {
       storageQuota: {},
     }),
     generateFileId: async () => `drive-file-${randomUUID()}`,
+    createFolder: async () => {
+      throw new Error('Manual share creation must not create a Drive folder');
+    },
     createResumableUploadSession: async (meta: UploadMetadata) => ({
       fileId: meta.fileId,
       uploadUrl: `https://www.googleapis.com/upload/drive/v3/files?upload_id=mock-upload-${randomUUID()}&uploadType=resumable`,
@@ -72,6 +77,12 @@ async function startE2ETestServer(): Promise<TestServerContext> {
     cipher,
     instanceId: 'e2e-instance',
   });
+  const shareCreation = new ShareCreationService({
+    store: new ShareCreationStore(db),
+    drive: mockDrive,
+    rootFolderId: 'mock-drive-root-folder-id',
+    instanceId: 'e2e-instance',
+  });
 
   // Acquire ephemeral free port
   const freePort = await new Promise<number>((resolvePort, rejectPort) => {
@@ -87,6 +98,7 @@ async function startE2ETestServer(): Promise<TestServerContext> {
     appOrigin: origin,
     auth,
     uploads,
+    shareCreation,
     staticDir,
     isReady: () => true,
   });
@@ -181,6 +193,7 @@ test.describe('E2E Upload Workflow', () => {
 
     // Fill Create Share Form
     await page.getByLabel('Tên link').fill('Album Hậu Trường MV 2026');
+    await page.getByRole('radio', { name: 'Nhập Folder ID / URL thủ công', exact: true }).click();
     await page.getByLabel('Google Drive Folder ID / URL').fill('mock-drive-folder-id-for-testing');
     await page.getByPlaceholder('Ít nhất 4 ký tự').fill('4321');
     await page.getByLabel('Hạn mức mỗi file (GB)').fill('3');
@@ -270,7 +283,8 @@ test.describe('E2E Upload Workflow', () => {
 
     // Wait for upload completion: state transition to succeeded
     await expect(fileRow.getByText('Đã lưu vào Drive', { exact: false })).toBeVisible();
-    await expect(fileRow.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    await expect(fileRow.getByRole('progressbar', { includeHidden: true })).toHaveAttribute('aria-valuenow', '100');
+    await expect(fileRow.getByRole('progressbar', { includeHidden: true })).toBeHidden();
   });
 
   test('Luồng Thành viên: Chọn file qua picker và kiểm tra điều khiển Hủy', async ({ page }) => {

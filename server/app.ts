@@ -9,12 +9,14 @@ import { DashboardStore } from './dashboard-store.js';
 import { createUploadTelemetryRouter, UploadTelemetryStore } from './upload-telemetry.js';
 import { createUploadsRouter } from './uploads.js';
 import type { UploadService } from './uploads.js';
+import type { ShareCreationService } from './share-creation.js';
 import { originGuard, securityError, securityHeaders } from './security.js';
 
 export interface AppOptions {
   appOrigin: string;
   auth: AuthService;
   uploads: UploadService;
+  shareCreation?: Pick<ShareCreationService, 'create'>;
   telemetry?: UploadTelemetryStore;
   dashboard?: DashboardStore;
   driveStatus?: DashboardDriveStatusReader;
@@ -59,13 +61,14 @@ export function createApp(options: AppOptions) {
   };
   app.use('/api', metadataOnly, express.json({ limit: '16kb', strict: true, inflate: false }));
   app.use('/api/auth', createAuthRouter(options.auth, options.appOrigin));
-  app.use('/api', createUploadsRouter({ service: options.uploads, auth: options.auth, appOrigin: options.appOrigin }));
+  app.use('/api', createUploadsRouter({ service: options.uploads, auth: options.auth, appOrigin: options.appOrigin,
+    shareCreation: options.shareCreation }));
   app.use('/api', createUploadTelemetryRouter({ db: options.uploads.db, auth: options.auth, store: telemetry, appOrigin: options.appOrigin }));
   app.use('/api', createAdminDashboardRouter({ auth: options.auth, store: dashboard, shares: options.uploads.db,
     driveStatus: options.driveStatus, appOrigin: options.appOrigin }));
   app.use('/api', (_req, res) => securityError(res, 404, 'NOT_FOUND'));
   app.use(express.static(staticDir, { index: false, dotfiles: 'deny', redirect: false }));
-  app.get(/^\/(?:admin\/?|s\/[a-zA-Z0-9_-]{1,128}\/?|)$/u, (_req, res, next) => {
+  app.get(/^\/(?:admin(?:\/activity)?\/?|s\/[a-zA-Z0-9_-]{1,128}\/?|)$/u, (_req, res, next) => {
     res.sendFile(resolve(staticDir, 'index.html'), (error) => { if (error) next(error); });
   });
   app.use((_req, res) => securityError(res, 404, 'NOT_FOUND'));

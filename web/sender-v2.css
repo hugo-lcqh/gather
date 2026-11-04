@@ -5,18 +5,25 @@
 .batch-heading h3 { font-family: var(--mono); font-size: 12px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
 .batch-heading p { margin-top: 12px; }
 .batch-heading p, .batch-summary > .muted { font-size: .875rem; overflow-wrap: anywhere; }
-.batch-percent { font-family: var(--mono); font-size: clamp(48px, 7vw, 88px); font-weight: 500; letter-spacing: -.05em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.batch-percent { margin-top: 6px; font-family: var(--mono); font-size: clamp(56px, 8vw, 96px); font-weight: 500; letter-spacing: -.05em; line-height: 1; font-variant-numeric: tabular-nums; }
+.batch-percent > span { font-size: .45em; color: var(--accent); }
+.batch-heading { align-items: flex-end; }
+.batch-heading .chip.run::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .batch-summary .batch-progress { height: 12px; background: var(--surface-soft); }
 .batch-summary .batch-progress > span { background: var(--accent); }
 .batch-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin: 28px 0; }
 .batch-metrics > div { min-width: 0; border-top: 1px solid var(--divider); padding-top: 16px; }
 .batch-metrics dt { color: var(--muted); font-size: .8125rem; }
 .batch-metrics dd { margin: 8px 0 0; font-family: var(--mono); font-size: clamp(18px, 2vw, 26px); font-weight: 500; line-height: 1.4; letter-spacing: -.02em; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.batch-counts { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 20px 0; margin: 0; list-style: none; border-top: 1px solid var(--divider); font-family: var(--mono); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.batch-counts { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 0; margin: 24px 0; list-style: none; color: #C9D1CA; font-family: var(--mono); font-size: .8125rem; font-variant-numeric: tabular-nums; }
 .batch-counts strong { color: var(--ink); font-weight: 500; }
 .batch-controls { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 20px; padding-top: 20px; border-top: 1px solid var(--divider); margin-block: 8px 20px; }
-.batch-controls label { flex: 0 1 320px; min-width: 0; }
-.batch-controls select { border-radius: 999px; }
+.concurrency-control { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.concurrency-control > span { font-size: 14px; font-weight: 600; }
+.concurrency-seg.seg { border-color: var(--dark-ink); background: transparent; }
+.concurrency-seg.seg button { padding: 7px 14px; }
+.concurrency-seg.seg button[aria-pressed='true'] { color: var(--on-accent); background: var(--accent); font-weight: 600; }
+.batch-controls > button { color: var(--dark-ink); border-color: var(--dark-ink); background: transparent; }
 .batch-controls button { max-width: 100%; white-space: normal; }
 .batch-help { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .batch-help + .batch-help { margin-top: 8px; }
@@ -29,6 +36,7 @@
 }
 @media (max-width: 400px) {
   .batch-summary { padding: 20px; }
+  .concurrency-seg.seg button { padding-inline: 8px; }
   .batch-metrics { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .batch-progress > span { transition: none; } }
