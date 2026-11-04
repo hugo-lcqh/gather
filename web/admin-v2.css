@@ -1,41 +1,64 @@
-.admin-insights { display: grid; gap: 24px; margin-top: 48px; min-width: 0; }
-.admin-insights header > .muted { margin-top: 12px; }
-.admin-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 16px; }
-.admin-filters > p { grid-column: 1 / -1; font-size: .85rem; }
-.admin-panel { min-width: 0; padding: 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.admin-panel > p, .admin-panel > .notice { margin-top: 12px; }
-.admin-panel > .muted, .admin-timestamp { font-size: .8rem; }
-.admin-timestamp { color: var(--muted); }
-.admin-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 24px 0; gap: 24px; }
-.admin-stats > div { padding-block: 12px; border-top: 1px solid var(--line); min-width: 0; }
-.admin-stats dt { color: var(--muted); font-size: .85rem; }
-.admin-stats dd { margin: 8px 0 0; font-size: clamp(1.6rem, 3vw, 2.5rem); font-weight: 550; line-height: 1.2; letter-spacing: -.035em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.admin-table-scroll { max-width: 100%; overflow-x: auto; margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-small); }
-.admin-table-scroll table { width: 100%; border-collapse: collapse; text-align: left; font-size: .85rem; font-variant-numeric: tabular-nums; }
-.admin-table-scroll caption { text-align: left; padding: 12px 16px; color: var(--muted); }
-.admin-table-scroll th, .admin-table-scroll td { padding: 14px 16px; border-top: 1px solid var(--line); vertical-align: top; min-width: 96px; }
-.admin-table-scroll thead { background: var(--surface-soft); }
-.admin-table-scroll th { font-weight: 550; }
+/* Analytics keeps verified totals separate from observed browser progress. */
+.admin-insights { display: grid; gap: 32px; margin-top: 64px; min-width: 0; }
+.admin-insights header > .muted { margin-top: 16px; max-width: 68ch; }
+.admin-insights header h2 { font-size: clamp(32px, 4vw, 48px); }
+.admin-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 16px; padding: 32px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.admin-filters > p { grid-column: 1 / -1; font-size: .875rem; }
+.admin-filters > button { background: var(--action); color: var(--on-action); border-color: var(--action); }
+.admin-filters > button:hover:not(:disabled) { background: var(--action); opacity: .9; }
+.admin-panel { min-width: 0; padding: 32px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.admin-panel h3 { font-size: 28px; font-weight: 800; letter-spacing: -.035em; }
+.admin-panel > p, .admin-panel > .notice { margin-top: 16px; }
+.admin-panel > .muted, .admin-timestamp { font-size: .8125rem; }
+.admin-timestamp { font-family: var(--mono); color: var(--muted); }
+.admin-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 28px 0; gap: 24px; }
+.admin-stats > div { padding-top: 16px; border-top: 1px solid var(--divider); min-width: 0; }
+.admin-stats dt { color: var(--muted); font-size: .8125rem; }
+.admin-stats dd { margin: 8px 0 0; font-family: var(--mono); font-size: clamp(24px, 3vw, 36px); font-weight: 500; line-height: 1.3; letter-spacing: -.03em; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.admin-table-scroll { max-width: 100%; overflow-x: auto; margin-top: 24px; border: 1.5px solid var(--line); border-radius: 18px; }
+.admin-table-scroll table { width: 100%; border-collapse: collapse; text-align: left; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.admin-table-scroll caption { text-align: left; padding: 14px 16px; color: var(--muted); font-size: .8125rem; }
+.admin-table-scroll th, .admin-table-scroll td { padding: 16px; border-top: 1px solid var(--divider); vertical-align: top; min-width: 96px; }
+.admin-table-scroll thead { background: var(--paper); }
+.admin-table-scroll th { font-weight: 600; }
+.admin-table-scroll thead th { font-family: var(--mono); color: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; border-block: 1.5px solid var(--line); }
 .admin-table-scroll th[scope='row'] { min-width: 220px; max-width: 300px; overflow-wrap: anywhere; }
 .admin-table-scroll code, .admin-table-scroll small { display: block; overflow-wrap: anywhere; margin-top: 6px; }
-.admin-table-scroll code { font-size: .7rem; color: var(--muted); max-width: 260px; }
-.admin-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; font-size: .8rem; }
+.admin-table-scroll code { font-family: var(--mono); font-size: 12px; color: var(--muted); max-width: 260px; }
+.admin-panel:has(> #uploaders-heading) td { font-family: var(--mono); font-size: .8125rem; text-align: right; }
+.admin-panel:has(> #uploaders-heading) thead th:not(:first-child) { text-align: right; }
+.admin-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; font-size: .8125rem; }
+.admin-pages span { font-family: var(--mono); }
 .admin-panel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.admin-panel-heading > label { max-width: 100%; }
 .admin-observed { min-width: 240px; }
-.admin-observed progress { display: block; width: 100%; height: 8px; margin-block: 10px; accent-color: var(--accent); }
-.admin-observed progress::-webkit-progress-bar { background: var(--line); border-radius: 4px; }
-.admin-observed progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
-.admin-observed progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
-.admin-drive-state { font-weight: 600; }
-.admin-drive-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-.admin-drive-details dt { font-size: .8rem; color: var(--muted); }
-.admin-drive-details dd { margin: 6px 0 0; overflow-wrap: anywhere; }
-@media (max-width: 960px) { .admin-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.admin-observed progress { display: block; width: 100%; height: 12px; margin-block: 12px; border: 0; border-radius: 999px; overflow: hidden; background: var(--surface-soft); color: var(--ink); accent-color: var(--ink); }
+.admin-observed progress::-webkit-progress-bar { background: var(--surface-soft); border-radius: 999px; }
+.admin-observed progress::-webkit-progress-value { background: var(--ink); border-radius: 999px; }
+.admin-observed progress::-moz-progress-bar { background: var(--ink); border-radius: 999px; }
+.admin-drive-state { display: inline-block; font-weight: 600; padding: 8px 14px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--surface-soft); }
+.admin-drive-details { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-block: 24px; }
+.admin-drive-details dt { font-size: .8125rem; color: var(--muted); }
+.admin-drive-details dd { margin: 8px 0 0; overflow-wrap: anywhere; }
+.admin-drive-details > div:not(:first-child) dd { font-family: var(--mono); font-size: .875rem; }
+.admin-panel:has(> #drive-heading) > .muted { padding: 16px 18px; border-radius: var(--radius-small); background: var(--warning-soft); color: var(--warning); }
+@media (max-width: 1100px) { .admin-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
+  .admin-insights { margin-top: 48px; gap: 24px; }
   .admin-filters, .admin-drive-details { grid-template-columns: minmax(0, 1fr); }
-  .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-  .admin-panel { padding: 16px; }
+  .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; }
+  .admin-panel, .admin-filters { padding: 24px; }
   .admin-pages { align-items: stretch; }
   .admin-pages span { order: -1; flex-basis: 100%; }
+  .admin-pages button { flex: 1 1 180px; }
 }
-@media (forced-colors: active) { .admin-panel, .admin-table-scroll { border-color: CanvasText; } .admin-observed progress { border: 1px solid CanvasText; } }
+@media (max-width: 400px) {
+  .admin-panel, .admin-filters { padding: 20px; }
+  .admin-stats { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .admin-panel, .admin-table-scroll, .admin-filters { border-color: CanvasText; }
+  .admin-observed progress { border: 1px solid CanvasText; }
+  .admin-observed progress::-webkit-progress-value { background: Highlight; forced-color-adjust: none; }
+  .admin-observed progress::-moz-progress-bar { background: Highlight; forced-color-adjust: none; }
+}

@@ -18,6 +18,7 @@ export default defineConfig({
   build: {
     outDir: 'dist/web',
     emptyOutDir: true,
+    assetsInlineLimit: 0, // CSP is default-src 'self': data: fonts would be blocked
   },
   test: {
     projects: [
