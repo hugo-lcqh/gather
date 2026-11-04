@@ -1,14 +1,111 @@
-# gdrive-team-uploader
+<a id="top"></a>
 
-[Tiếng Việt](#tiếng-việt) · [English](#english)
+<h1 align="center">Gather</h1>
+
+<p align="center">
+  <strong>Gửi ảnh &amp; video nguyên bản vào Google Drive của nhóm qua một link — không cần tài khoản Google.</strong><br>
+  Original photos &amp; videos, one link to your team's Google Drive — no Google account needed to send.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-22%20%7C%2024-5FA04E?logo=nodedotjs&amp;logoColor=white" alt="Node.js 22 / 24">
+  <img src="https://img.shields.io/badge/TypeScript-7.0.2-3178C6?logo=typescript&amp;logoColor=white" alt="TypeScript 7.0.2">
+  <img src="https://img.shields.io/badge/React-19.3.1-149ECA?logo=react&amp;logoColor=white" alt="React 19.3.1">
+  <img src="https://img.shields.io/badge/Vite-8.3.5-646CFF?logo=vite&amp;logoColor=white" alt="Vite 8.3.5">
+  <img src="https://img.shields.io/badge/Express-5.3.0-000000?logo=express&amp;logoColor=white" alt="Express 5.3.0">
+  <img src="https://img.shields.io/badge/SQLite-metadata-003B57?logo=sqlite&amp;logoColor=white" alt="SQLite — lưu metadata / metadata storage">
+  <img src="https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&amp;logoColor=white" alt="Docker — có Dockerfile / Dockerfile included">
+  <img src="https://img.shields.io/badge/Google%20Drive%20API-v3-4285F4?logo=googledrive&amp;logoColor=white" alt="Google Drive API v3">
+</p>
+
+<p align="center"><code>gdrive-team-uploader</code> · tên repository / repository name</p>
+
+<p align="center"><a href="#tiếng-việt">Tiếng Việt</a> · <a href="#english">English</a></p>
+
+**Khám phá nhanh:** [Giao diện](#screenshots) · [Điểm nổi bật](#highlights-vi) · [Cách hoạt động](#how-it-works) · [Bắt đầu nhanh](#quick-start-vi) · [Công nghệ](#technology) · [Tài liệu](#documentation)<br>
+**Explore:** [Screenshots](#screenshots) · [Highlights](#highlights-en) · [How it works](#how-it-works) · [Quick start](#quick-start-en) · [Technology](#technology) · [Docs](#documentation)
+
+---
+
+<a id="screenshots"></a>
+
+## Giao diện / Screenshots
+
+**Ảnh chụp dùng dữ liệu mẫu, không chứa thông tin đăng nhập thật. / Screenshots use sample data, not real credentials.** Giao diện ứng dụng hiện dùng tiếng Việt. / The application UI is currently in Vietnamese.
+
+| Người gửi làm quen / Sender introduction | Quản lý link / Link management |
+| :---: | :---: |
+| <img src="docs/images/sender-identify.png" width="440" alt="Người gửi nhập tên để bắt đầu / Sender enters a name to get started"> | <img src="docs/images/admin-links.png" width="440" alt="Admin tạo và sao chép link chia sẻ / Admin creates and copies share links"> |
+| Nhập tên, mở khóa bằng PIN nếu có. / Enter a name and a PIN when required. | Tạo không gian nhận file và chọn thư mục đích. / Create a collection link and choose its destination. |
+
+**Gửi file nhiều luồng, theo dõi tiến độ / Concurrent uploads and progress**
+
+| Sáng / Light | Tối / Dark |
+| :---: | :---: |
+| <img src="docs/images/sender-upload.png" width="440" alt="Hàng đợi gửi file giao diện sáng, tiến độ và điều khiển 1–4 luồng / Light upload queue with progress and 1–4 concurrent uploads"> | <img src="docs/images/sender-upload-dark.png" width="440" alt="Hàng đợi gửi file giao diện tối với tạm dừng và thử lại / Dark upload queue with pause and retry controls"> |
+
+*Đợt gửi mẫu có file đã lưu, đang tải, chờ, tạm dừng và lỗi. / A sample batch shows saved, uploading, queued, paused, and failed files.*
+
+**Hoạt động và giám sát trực tiếp / Activity and live monitoring**
+
+| Sáng / Light | Tối / Dark |
+| :---: | :---: |
+| <img src="docs/images/admin-activity.png" width="440" alt="Dashboard Admin giao diện sáng, thống kê và giám sát upload / Light admin dashboard with upload statistics and live monitoring"> | <img src="docs/images/admin-activity-dark.png" width="440" alt="Dashboard Admin giao diện tối, người gửi và tín hiệu upload / Dark admin dashboard with senders and upload telemetry"> |
+
+*Số liệu mẫu phân biệt file đã được backend xác minh với tín hiệu tiến độ từ trình duyệt. / Sample data distinguishes backend-verified files from browser-reported progress.*
+
+<a id="how-it-works"></a>
+
+## Cách hoạt động / How it works
+
+```mermaid
+flowchart LR
+    A["Admin tạo link<br/>Create a share link"] --> B["Người gửi mở /s/slug<br/>Open the share link"]
+    B --> C["Backend cấp phiên resumable<br/>Backend issues a session"]
+    C --> D["Browser gửi từng chunk tới Drive<br/>Browser sends chunks to Drive"]
+    D --> E["Backend xác minh trên Drive<br/>Backend verifies the Drive file"]
+```
+
+Admin chọn đích lưu khi tạo link; người gửi nhập tên và PIN nếu có. Backend giữ OAuth credentials và đối chiếu metadata file trên Drive trước khi xác nhận hoàn tất. **Dữ liệu file đi thẳng browser → Google Drive, không qua backend.**
+
+The Admin chooses the destination when creating a link; senders enter their name and an optional PIN. The backend keeps OAuth credentials and checks the Drive file's metadata before confirming completion. **File bytes go directly from the browser to Google Drive, not through the backend.**
+
+---
 
 ## Tiếng Việt
 
+[Điểm nổi bật](#highlights-vi) · [Bắt đầu nhanh](#quick-start-vi) · [Cài đặt chi tiết](#cài-đặt-và-cấu-hình) · [Chạy ứng dụng](#chạy-ứng-dụng) · [Cách sử dụng](#cách-sử-dụng) · [Tài liệu](#documentation)
+
 ### Giới thiệu
 
-**gdrive-team-uploader** là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin nhập tên chiến dịch để tạo link; mặc định app **tự tạo một thư mục con riêng** trong parent đã cấu hình (nhãn UI “Team Uploads”), không cần dán Folder ID cho mỗi link. Vẫn có tùy chọn nhập Folder ID/URL thủ công và đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
+**Gather** (repository `gdrive-team-uploader`) là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin nhập tên chiến dịch để tạo link; mặc định app **tự tạo một thư mục con riêng** trong parent đã cấu hình (nhãn UI “Team Uploads”), không cần dán Folder ID cho mỗi link. Vẫn có tùy chọn nhập Folder ID/URL thủ công và đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
 
 Ứng dụng dùng **Google Drive Resumable Upload trực tiếp từ browser đến Drive**. Backend xác thực, cấp phiên upload và xác minh kết quả; dữ liệu file không đi qua server ứng dụng. Cách này tránh biến server thành nút nghẽn băng thông truyền file, nhưng vẫn chịu giới hạn API, dung lượng Google Drive và tài nguyên xử lý metadata.
+
+<a id="highlights-vi"></a>
+
+### Điểm nổi bật
+
+| | Có gì trong Gather? |
+| :---: | --- |
+| 🚀 | **Gửi nguyên bản, trực tiếp đến Drive** bằng resumable upload; backend chỉ xử lý metadata và xác minh kết quả. |
+| 🎛️ | **Chọn 1–4 luồng đồng thời**, mặc định 3; tạm dừng, tiếp tục, thử lại hoặc hủy từng file trong tab hiện tại. |
+| ⏱️ | **Tiến độ từng file và cả đợt**, tốc độ dữ liệu xác nhận và ETA ước tính; phân biệt dữ liệu đã truyền với file đã xác minh. |
+| 🔗 | **Link chia sẻ có PIN tùy chọn và hạn mức mỗi file**; API hỗ trợ đặt thời điểm hết hạn (`expiresAt`), form Admin hiện chưa có trường này. |
+| 📁 | **Tự tạo thư mục con riêng cho mỗi yêu cầu mới**, hoặc chọn Folder ID/URL hợp lệ để dùng đích có sẵn. |
+| 📡 | **Dashboard Admin** quản lý link, thống kê upload đã xác minh, telemetry trực tiếp từ browser và trạng thái truy cập thư mục Drive. |
+| 🌓 | **Giao diện sáng, tối hoặc theo hệ thống** cho cả người gửi và Admin. |
+| 🔐 | **OAuth chỉ ở backend**, CSP chặt; metadata lưu trong SQLite và URL phiên upload được mã hóa khi lưu. |
+
+<a id="quick-start-vi"></a>
+
+### Bắt đầu nhanh
+
+1. **Chuẩn bị môi trường:** Node.js đúng phiên bản và chỗ lưu SQLite persistent; chạy `npm install`, rồi `cp .env.example .env` — xem [Chuẩn bị](#1-chuẩn-bị).
+2. **Điền cấu hình và bí mật:** đặt origin, mật khẩu Admin và hai bí mật độc lập trong `.env` — xem [Điền file `.env`](#2-điền-file-env).
+3. **Kết nối My Drive:** bật Google Drive API, tạo OAuth client Desktop riêng, chạy helper sau khi chủ Drive phê duyệt rồi điền OAuth/parent folder vào `.env` — xem [Cấu hình Google Drive](#3-cấu-hình-google-drive).
+4. **Khởi chạy:** chọn [Docker Desktop](docs/docker-desktop.md) hoặc `npm run dev` theo [hướng dẫn chạy](#chạy-ứng-dụng); trước rollout phải hoàn tất live gate được phê duyệt, không chỉ kiểm tra tự động.
+5. **Tạo link, gửi cho nhóm:** mở `/admin`, tạo link rồi để người gửi mở `/s/<slug>` — xem [Cách sử dụng](#cách-sử-dụng).
 
 ### Tính năng và phạm vi
 
@@ -16,12 +113,15 @@
 - Người gửi kéo/thả hoặc chọn nhiều ảnh/video, xem tiến trình, tạm dừng, tiếp tục, thử lại hoặc hủy upload trong tab hiện tại.
 - Tối đa **50 file mỗi lần chọn**, tối đa **10 GiB mỗi file**; Admin có thể đặt mức thấp hơn cho từng link. Giao diện ghi “GB” nhưng tính theo GiB (`1.024³` byte).
 - MIME được chấp nhận: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM và Matroska/MKV. Đây không phải dịch vụ nhận mọi loại file.
-- Trình duyệt gửi từng chunk mặc định **8 MiB**, với tối đa **2 upload đồng thời** trong hàng đợi mặc định. Backend xác minh file trên Drive trước khi xác nhận hoàn tất.
+- Trình duyệt gửi từng chunk mặc định **8 MiB**, với **3 upload đồng thời** mặc định, có thể chọn **1–4 luồng**. Giảm số luồng không dừng file đang chạy. Backend xác minh file trên Drive trước khi xác nhận hoàn tất.
 - Frontend React/Vite, backend Express/TypeScript, lưu metadata bằng SQLite. OAuth credentials chỉ ở backend; browser nhận URL phiên upload, không nhận OAuth token.
 
 > Phạm vi hiện tại là thư mục **My Drive thuộc sở hữu tài khoản OAuth đã kết nối**, không phải Google Shared Drives. Chỉ có quyền Editor trên thư mục của người khác là chưa đủ; chia sẻ thư mục cá nhân cho Service Account cũng không thay thế được quyền sở hữu và quota My Drive.
 
 ### Cài đặt và cấu hình
+
+<details>
+<summary>Hướng dẫn chi tiết: chuẩn bị, biến môi trường và Google OAuth</summary>
 
 #### 1. Chuẩn bị
 
@@ -91,7 +191,12 @@ npx tsx tools/google-bootstrap.ts
 
 Lệnh này kiểm tra quyền sở hữu và khả năng thêm file vào parent; không thực hiện OAuth consent, không tạo folder/file và **không chứng minh auto-create với ID cấp trước hoặc upload browser/CORS hoạt động**. Trước rollout cần owner phê duyệt live gate từ `APP_ORIGIN`: auto link/replay cùng key, child đúng parent/owner, không thêm quyền `anyone`, manual folder và upload thật. Không có phê duyệt thì báo “live gate not run”, không rollout tự động; không cleanup Drive nếu chưa duyệt. Xem [gate chi tiết](docs/operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật). OAuth app loại External ở trạng thái Testing có thể cấp refresh token hết hạn sau 7 ngày; Internal/Production cũng không bảo đảm token vĩnh viễn. Xem tài liệu Google setup và chính sách publishing/verification hiện hành trước khi dùng lâu dài.
 
+</details>
+
 ### Chạy ứng dụng
+
+<details>
+<summary>Docker Desktop, phát triển, production và HTTPS qua tunnel</summary>
 
 #### Docker Desktop: một nút Start / Stop cho cả app và tunnel
 
@@ -141,6 +246,8 @@ cloudflared tunnel --url http://127.0.0.1:3000
 - Không đổi/publish callback Desktop OAuth qua tunnel. File bytes vẫn đi trực tiếp browser → Google; tunnel không chứng minh Google CORS. Chạy lại browser/live gate được duyệt từ HTTPS origin mới.
 - Quick Tunnel có thể đổi hostname khi chạy lại: cập nhật env, restart và chia sẻ lại link. Máy local/app/tunnel phải luôn chạy; đây là setup thử HTTPS có giám sát, không thay host persistent production. Xem [quy trình chi tiết song ngữ](docs/google-setup.md).
 
+</details>
+
 ### Cách sử dụng
 
 1. Mở `/admin`, đăng nhập bằng `ADMIN_PASSWORD`.
@@ -176,11 +283,38 @@ Các kiểm tra tự động trên không thay thế kiểm tra Google Drive/COR
 
 ## English
 
+[Highlights](#highlights-en) · [Quick start](#quick-start-en) · [Installation](#installation-and-configuration) · [Run the app](#run-the-application) · [Usage](#usage) · [Documentation](#documentation)
+
 ### Overview
 
-**gdrive-team-uploader** is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin enters a campaign title to create a link; by default, the app **creates a separate child folder** under the configured parent (UI label “Team Uploads”), without pasting a Folder ID for every link. Manual Folder ID/URL entry and optional **PIN** protection remain available. Senders open the link, enter their name and the PIN if required, and upload without signing in to Google.
+**Gather** (repository `gdrive-team-uploader`) is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin enters a campaign title to create a link; by default, the app **creates a separate child folder** under the configured parent (UI label “Team Uploads”), without pasting a Folder ID for every link. Manual Folder ID/URL entry and optional **PIN** protection remain available. Senders open the link, enter their name and the PIN if required, and upload without signing in to Google.
 
 File bytes use **Google Drive Resumable Upload directly from the browser to Drive**. The backend authenticates users, issues upload sessions, and verifies completion; it does not proxy file content. This avoids making the application server a file-transfer bandwidth bottleneck, but Google API/storage limits and metadata-processing capacity still apply.
+
+<a id="highlights-en"></a>
+
+### Highlights
+
+| | What's in Gather? |
+| :---: | --- |
+| 🚀 | **Original files, directly to Drive** via resumable uploads; the backend handles metadata and verifies completion. |
+| 🎛️ | **Choose 1–4 concurrent uploads**, with 3 by default; pause, resume, retry, or cancel individual files in the current tab. |
+| ⏱️ | **Per-file and batch progress**, confirmed-data speed, and estimated ETA; transferred bytes are distinct from verified files. |
+| 🔗 | **Share links with optional PINs and per-file limits**; the API supports an expiry time (`expiresAt`), which the Admin form does not yet expose. |
+| 📁 | **A separate automatic child folder for each new request**, or a valid manual Folder ID/URL for an existing destination. |
+| 📡 | **Admin dashboard** for links, verified-upload statistics, live browser telemetry, and Drive folder-access status. |
+| 🌓 | **Light, dark, or system theme** for senders and Admins. |
+| 🔐 | **Backend-only OAuth**, a strict CSP, SQLite metadata storage, and encryption for stored upload session URLs. |
+
+<a id="quick-start-en"></a>
+
+### Quick start
+
+1. **Prepare the environment:** use a supported Node.js version and persistent SQLite storage; run `npm install`, then `cp .env.example .env` — see [Prerequisites](#1-prerequisites).
+2. **Configure secrets:** set the origin, Admin password, and two independent secrets in `.env` — see [Configure `.env`](#2-configure-env).
+3. **Connect My Drive:** enable the Google Drive API, create a dedicated Desktop OAuth client, run the helper after the Drive owner's approval, then add OAuth/parent-folder values to `.env` — see [Set up Google Drive](#3-set-up-google-drive).
+4. **Start the app:** choose [Docker Desktop](docs/docker-desktop.md) or `npm run dev` following the [run guide](#run-the-application); complete the approved live gate before rollout, not just automated checks.
+5. **Create a link for your team:** open `/admin`, create a link, and let senders open `/s/<slug>` — see [Usage](#usage).
 
 ### Features and scope
 
@@ -188,12 +322,15 @@ File bytes use **Google Drive Resumable Upload directly from the browser to Driv
 - Senders can drag and drop or select multiple photos/videos, view progress, pause, resume, retry, or cancel uploads in the current tab.
 - Up to **50 files per selection** and **10 GiB per file**; Admins can set a lower per-link limit. The UI labels this “GB” but calculates GiB (`1,024³` bytes).
 - Accepted MIME types: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM, and Matroska/MKV. Arbitrary file types are not supported.
-- Default browser transfers use **8 MiB chunks** and up to **2 concurrent uploads**. The backend verifies the Drive file before confirming success.
+- Default browser transfers use **8 MiB chunks** and **3 concurrent uploads**, adjustable to **1–4**. Reducing concurrency does not stop files already running. The backend verifies the Drive file before confirming success.
 - React/Vite frontend, Express/TypeScript backend, and SQLite metadata storage. OAuth credentials stay on the backend; the browser receives a session upload URL, not an OAuth token.
 
 > The current scope is **My Drive folders owned by the connected OAuth account**, not Google Shared Drives. Editor access to another account’s folder is insufficient; sharing a personal folder with a Service Account does not provide personal My Drive ownership or storage quota.
 
 ### Installation and configuration
+
+<details>
+<summary>Detailed setup: prerequisites, environment variables, and Google OAuth</summary>
 
 #### 1. Prerequisites
 
@@ -263,7 +400,12 @@ npx tsx tools/google-bootstrap.ts
 
 This checks parent ownership and the ability to add files; it does not perform OAuth consent, create folders/files, or **prove preallocated-ID auto creation or browser/CORS uploads**. Before rollout, obtain owner approval for a live gate from `APP_ORIGIN`: auto creation/same-key replay, correct child parent/owner, no new `anyone` grant, a manual folder, and real uploads. Without approval, report “live gate not run” and do not roll out automatically; Drive cleanup needs separate approval. See the [detailed gate](docs/operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật). External OAuth apps in Testing may receive refresh tokens that expire after 7 days; Internal/Production does not make tokens permanent either. Review the setup guide and Google's current publishing/verification policies before long-term use.
 
+</details>
+
 ### Run the application
+
+<details>
+<summary>Docker Desktop, development, production, and HTTPS through a tunnel</summary>
 
 #### Docker Desktop: one Start / Stop control for the app and tunnel
 
@@ -309,6 +451,8 @@ cloudflared tunnel --url http://127.0.0.1:3000
 - Do not change/publish the Desktop OAuth callback through the tunnel. File bytes still go directly browser → Google; a tunnel does not prove Google CORS works. Repeat the approved browser/live gate from the new HTTPS origin.
 - A Quick Tunnel may change hostname after restart: update the environment, restart, and redistribute links. The local machine/app/tunnel must stay running; this is a supervised HTTPS test setup, not persistent production hosting. See the [detailed bilingual procedure](docs/google-setup.md).
 
+</details>
+
 ### Usage
 
 1. Open `/admin` and sign in using `ADMIN_PASSWORD`.
@@ -339,3 +483,50 @@ These automated checks do not replace a real Google Drive/browser CORS check.
 
 - [Google Drive API and OAuth setup](docs/google-setup.md)
 - [Operations guide: environment variables, Docker, deployment, SQLite backup/restore](docs/operations.md)
+
+---
+
+<a id="technology"></a>
+
+## Công nghệ / Technology
+
+| Thành phần / Layer | Công nghệ / Technology |
+| --- | --- |
+| Runtime | Node.js `^22.22.2` hoặc / or `^24.15.0`; Docker dùng / uses `24.15.0-bookworm-slim`. |
+| Frontend | React **19.3.1**, Vite **8.3.5**, Tailwind CSS **4.3.4**. |
+| Backend | Express **5.3.0**, TypeScript **7.0.2**; TypeScript dùng chung cả frontend / used across the frontend too. |
+| Metadata | SQLite qua / via `better-sqlite3` **13.0.3**; cần disk persistent / persistent disk required. |
+| File storage | Google Drive API **v3**, resumable upload trực tiếp / direct resumable uploads; OAuth scope `drive.file`. |
+| Packaging | Docker multi-stage, Docker Compose; chạy một instance / single-instance deployment. |
+| Checks | Vitest, Playwright, TypeScript, Oxlint; không thay thế live gate Google / do not replace the Google live gate. |
+
+<a id="documentation"></a>
+
+## Tài liệu / Documentation
+
+### Thiết lập và vận hành / Setup and operations
+
+| Tài liệu / Document | Nội dung / Contents |
+| --- | --- |
+| [Google Drive API & OAuth](docs/google-setup.md) | Thiết lập Desktop OAuth, quyền thư mục, kiểm tra và tunnel / Desktop OAuth, folder access, checks, and tunnels. |
+| [Docker Desktop](docs/docker-desktop.md) | Bật/tắt app và Quick Tunnel, lưu dữ liệu / Start/stop the app and Quick Tunnel, data persistence. |
+| [Operations runbook](docs/operations.md) | Biến môi trường, triển khai, pending recovery, live gate và backup/restore / Configuration, deployment, pending recovery, live gate, and backup/restore. |
+| [Rclone migration](docs/rclone-migration.md) | Runbook di chuyển dữ liệu cũ và các bước cần phê duyệt / Legacy-data migration and approval gates. |
+| [GitHub publication](docs/github-publishing.md) | Kiểm kê, secret scan và quy trình xuất bản cần phê duyệt / Inventory, secret scanning, and approval-gated publication. |
+| [Mockup thiết kế Gather / Gather design mockups](docs/design/gather-redesign/index.html) | Trang HTML tổng hợp bốn màn hình thiết kế, không phải app đang chạy / HTML index of four design mockups, not the running app. Mở local / Open locally. |
+
+<details>
+<summary>Báo cáo kỹ thuật, bảo mật và QA / Technical, security, and QA reports</summary>
+
+Các báo cáo ghi nhận phạm vi và thời điểm kiểm tra riêng; không phải cam kết mọi gate hiện tại đã đạt. / Each report records its own scope and test snapshot; it is not a claim that all current gates pass.
+
+- [Security review & threat model](docs/security-review.md)
+- [Setup / deployment QA](docs/setup-qa-report.md)
+- [Upload E2E root-cause analysis](docs/upload-e2e-root-cause.md)
+- [Gather 2.0 QA / acceptance](docs/v2-qa-report.md)
+- [Auto-subfolder QA](docs/auto-subfolder-qa-report.md)
+- [Đối chiếu thiết kế / Design-alignment report](docs/match-design-100-report.md)
+
+</details>
+
+[↑ Về đầu / Back to top](#top) · [Tiếng Việt](#tiếng-việt) · [English](#english)
