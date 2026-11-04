@@ -46,7 +46,7 @@ export function retryAfterMs(value: string | null, now = Date.now()): number {
   if (!value) return 0;
   const seconds = Number(value);
   const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - now;
-  return Number.isFinite(delay) ? Math.min(60_000, Math.max(0, delay)) : 0;
+  return Number.isFinite(delay) ? Math.max(0, delay) : 0;
 }
 
 /** XMLHttpRequest sends Blob slices, never buffers a whole file or attaches OAuth/cookies. */

@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { parseDriveFolder } from '../web/App';
+import { AdminDashboard } from '../web/AdminDashboard';
+import { UploadWorkspace } from '../web/UploadWorkspace';
 import { ApiClient, ApiError } from '../web/api';
 import { UploadMachine } from '../web/upload-machine';
 import type { UploadMachineOptions } from '../web/upload-machine';
@@ -17,6 +19,7 @@ function deferred<T>() {
 }
 function apiFixture() {
   const api = new ApiClient();
+  vi.spyOn(api, 'reportUploadProgress').mockResolvedValue({ accepted: true, receivedAt: '2026-01-01T00:00:00Z' });
   vi.spyOn(api, 'getShare').mockResolvedValue(share);
   vi.spyOn(api, 'unlockShare').mockResolvedValue({ csrfToken: 'test-only' });
   vi.spyOn(api, 'authSession').mockRejectedValue(new ApiError('AUTH_REQUIRED', 401, false));
@@ -106,10 +109,10 @@ describe('member upload view', () => {
     render(<App api={api} path="/s/studio" createMachine={factory} />);
     await enterMember();
     fireEvent.change(screen.getByLabelText('Chọn ảnh và video'), { target: { files: [photo()] } });
-    await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '99'));
+    await waitFor(() => expect(screen.getByRole('progressbar', { name: 'Tiến trình portrait.jpg' })).toHaveAttribute('aria-valuenow', '99'));
     expect(screen.getByText('Đang xác minh · 99%')).toBeInTheDocument();
     await act(async () => { verification.resolve({ id: 'upload-1', state: 'completed', name: 'portrait.jpg', mimeType: 'image/jpeg', sizeBytes: 11, googleOffset: 11, createdAt: '', completedAt: '', lastErrorCode: null }); });
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    expect(screen.getByRole('progressbar', { name: 'Tiến trình portrait.jpg' })).toHaveAttribute('aria-valuenow', '100');
     expect(screen.queryByRole('button', { name: 'Hủy portrait.jpg' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Bỏ khỏi danh sách portrait.jpg' }));
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:test-1');
@@ -191,6 +194,82 @@ describe('admin dashboard', () => {
     expect(screen.queryByText('Một link, cả nhóm cùng gửi.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Làm mới danh sách' }));
     expect(await screen.findByRole('heading', { name: share.title })).toBeInTheDocument();
+  });
+});
+
+describe('extracted view boundaries', () => {
+  it('keeps one live machine subscription through StrictMode and ordinary rerenders', async () => {
+    const api = apiFixture();
+    let activeSubscriptions = 0;
+    let peakSubscriptions = 0;
+    const disposals: ReturnType<typeof vi.spyOn>[] = [];
+    const factory = vi.fn((options: UploadMachineOptions) => {
+      const machine = new UploadMachine(options);
+      const subscribe = machine.subscribe;
+      machine.subscribe = (listener) => {
+        activeSubscriptions++;
+        peakSubscriptions = Math.max(peakSubscriptions, activeSubscriptions);
+        const unsubscribe = subscribe(listener);
+        return () => { activeSubscriptions--; unsubscribe(); };
+      };
+      disposals.push(vi.spyOn(machine, 'dispose'));
+      return machine;
+    });
+    const view = render(<StrictMode><UploadWorkspace api={api} slug="studio" sender="An" share={share} createMachine={factory} /></StrictMode>);
+    await screen.findByLabelText('Chọn ảnh và video');
+    expect(factory).toHaveBeenCalledTimes(2); // React's setup → cleanup → setup probe.
+    expect(factory.mock.calls.every(([options]) => options.telemetry === api && options.maxFileBytes === share.maxFileBytes)).toBe(true);
+    expect(disposals[0]).toHaveBeenCalledOnce();
+    expect(disposals[1]).not.toHaveBeenCalled();
+    expect(activeSubscriptions).toBe(1);
+    view.rerender(<StrictMode><UploadWorkspace api={api} slug="studio" sender="An" share={{ ...share }} createMachine={factory} /></StrictMode>);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(peakSubscriptions).toBe(1);
+    view.unmount();
+    expect(activeSubscriptions).toBe(0);
+    expect(disposals.every((dispose) => dispose.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('reports through the supplied API once and aborts pending telemetry on route exit', async () => {
+    const api = apiFixture();
+    const pendingReport = deferred<Awaited<ReturnType<ApiClient['reportUploadProgress']>>>();
+    vi.mocked(api.reportUploadProgress).mockImplementation(() => pendingReport.promise);
+    vi.spyOn(api, 'createMemberUpload').mockResolvedValue({ id: 'upload-1', state: 'ready', uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=test', chunkSizeBytes: 262144, leaseExpiresAt: '2099-01-01T00:00:00Z' });
+    vi.spyOn(api, 'completeUpload').mockImplementation(() => new Promise(() => {}));
+    const factory = vi.fn((options: UploadMachineOptions) => new UploadMachine({ ...options, transport: { putChunk: async (request) => ({ complete: true, offset: request.total }), query: async () => ({ complete: false, offset: 0 }) } }));
+    const view = render(<App api={api} path="/s/studio" createMachine={factory} />);
+    await enterMember();
+    fireEvent.change(screen.getByLabelText('Chọn ảnh và video'), { target: { files: [photo()] } });
+    await waitFor(() => expect(api.reportUploadProgress).toHaveBeenCalledOnce());
+    const [id, body, signal] = vi.mocked(api.reportUploadProgress).mock.calls[0];
+    expect(id).toBe('upload-1');
+    expect(body).toEqual({ sequence: 1, observedBytes: 11, phase: 'verifying' });
+    expect(signal?.aborted).toBe(false);
+    fireEvent.change(screen.getByLabelText('Giao diện'), { target: { value: 'dark' } });
+    expect(factory).toHaveBeenCalledOnce();
+    expect(api.createMemberUpload).toHaveBeenCalledOnce();
+    expect(api.reportUploadProgress).toHaveBeenCalledOnce();
+    view.rerender(<App api={api} path="/" createMachine={factory} />);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pendingReport.resolve({ accepted: true, receivedAt: null }); });
+    expect(api.reportUploadProgress).toHaveBeenCalledOnce();
+  });
+
+  it('mounts share management independently and aborts its sole list request on unmount', async () => {
+    const api = apiFixture();
+    const listing = deferred<Awaited<ReturnType<ApiClient['listShares']>>>();
+    vi.mocked(api.listShares).mockImplementation(() => listing.promise);
+    const view = render(<AdminDashboard api={api} />);
+    expect(screen.getByText('Đang tải các link…')).toHaveAttribute('role', 'status');
+    expect(api.listShares).toHaveBeenCalledOnce();
+    expect(api.authSession).not.toHaveBeenCalled();
+    const signal = vi.mocked(api.listShares).mock.calls[0][0];
+    view.rerender(<AdminDashboard api={api} />);
+    expect(api.listShares).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { listing.resolve({ shares: [share] }); });
+    expect(screen.queryByRole('heading', { name: share.title })).not.toBeInTheDocument();
   });
 });
 

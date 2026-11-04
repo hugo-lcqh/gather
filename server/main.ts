@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { AuthService } from './auth.js';
 import { createApp } from './app.js';
 import { UploaderDatabase } from './db.js';
+import { DashboardStore } from './dashboard-store.js';
+import { DriveStatusCache } from './drive-status.js';
+import { UploadTelemetryStore } from './upload-telemetry.js';
 import { GoogleDriveAdapter, googleCredentialsFromEnv } from './google.js';
 import { reconcileUploads } from './reconcile.js';
 import { validateOrigin } from './security.js';
@@ -21,7 +24,7 @@ export function configuredPort(value: string | undefined): number {
 /** One background job at a time; shutdown drains HTTP and work before closing SQLite. */
 export async function startServer(options: {
   app: Express; port: number; host?: string; runMaintenance: () => Promise<void>;
-  close: () => void; maintenanceMs?: number;
+  close: () => void | Promise<void>; maintenanceMs?: number;
 }) {
   const interval = options.maintenanceMs ?? 60_000;
   if (!Number.isSafeInteger(interval) || interval < 1) throw new TypeError('Invalid maintenance interval');
@@ -49,7 +52,7 @@ export async function startServer(options: {
     closing = (async () => {
       await new Promise<void>((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
       await active;
-      options.close();
+      await options.close();
     })();
     return closing;
   };
@@ -68,19 +71,32 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   if (!folderId || !/^[A-Za-z0-9_-]{1,200}$/u.test(folderId)) throw new TypeError('Invalid DRIVE_FOLDER_ID');
   const databasePath = resolve(env.DATABASE_PATH);
   mkdirSync(dirname(databasePath), { recursive: true });
+  // Construction applies both schema.sql and schema-v2.sql before services can access the DB.
   const db = new UploaderDatabase(databasePath);
+  let driveStatus: DriveStatusCache | undefined;
   try {
     const auth = new AuthService({ shares: db, adminPassword: env.ADMIN_PASSWORD, sessionPepper: env.SESSION_PEPPER });
     const drive = new GoogleDriveAdapter(googleCredentialsFromEnv(env), { appOrigin });
     const uploads = new UploadService({ db, drive, cipher: new SessionCipher(new Map([[1, key]]), 1), instanceId: env.UPLOADER_INSTANCE_ID ?? 'team-uploader' });
+    const telemetry = new UploadTelemetryStore();
+    const dashboard = new DashboardStore(db, { telemetry });
+    const status = driveStatus = new DriveStatusCache({ drive, defaultFolderId: folderId, shares: db });
     let provisionedUntil = 0;
     let stopping = false;
-    const app = createApp({ appOrigin, auth, uploads, isReady: () => !stopping && Date.now() < provisionedUntil });
-    const runtime = await startServer({ app, port, close: () => db.close(), runMaintenance: async () => {
-      try {
-        await drive.checkFolderAccess(folderId);
-        provisionedUntil = Date.now() + 120_000;
-      } catch { provisionedUntil = 0; }
+    const app = createApp({ appOrigin, auth, uploads, telemetry, dashboard, driveStatus: status,
+      isReady: () => !stopping && Date.now() < provisionedUntil });
+    const runtime = await startServer({ app, port, close: async () => {
+      await status.close();
+      db.close();
+    }, runMaintenance: async () => {
+      const active = db.connection.prepare('SELECT DISTINCT share_id FROM uploads WHERE reserved_bytes > 0 AND share_id IS NOT NULL LIMIT 100')
+        .all() as { share_id: string }[];
+      // Folder probes are bounded/single-flight in the cache, never a prerequisite for reconcile.
+      void status.refresh(active.map(row => row.share_id)).then(() => {
+        const snapshot = status.getStatus({});
+        provisionedUntil = snapshot.state === 'connected' && snapshot.checkedAt
+          ? Date.parse(snapshot.checkedAt) + 120_000 : 0;
+      }).catch(() => { provisionedUntil = 0; });
       await reconcileUploads({ service: uploads });
     } });
     const stop = () => {
@@ -98,7 +114,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);
     process.stdout.write(`Server listening on port ${port}\n`);
-  } catch (error) { db.close(); throw error; }
+  } catch (error) { await driveStatus?.close(); db.close(); throw error; }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -3,6 +3,10 @@ import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { resolve } from 'node:path';
 import { createAuthRouter } from './auth.js';
 import type { AuthService } from './auth.js';
+import { createAdminDashboardRouter } from './admin-dashboard.js';
+import type { DashboardDriveStatusReader } from './admin-dashboard.js';
+import { DashboardStore } from './dashboard-store.js';
+import { createUploadTelemetryRouter, UploadTelemetryStore } from './upload-telemetry.js';
 import { createUploadsRouter } from './uploads.js';
 import type { UploadService } from './uploads.js';
 import { originGuard, securityError, securityHeaders } from './security.js';
@@ -11,6 +15,9 @@ export interface AppOptions {
   appOrigin: string;
   auth: AuthService;
   uploads: UploadService;
+  telemetry?: UploadTelemetryStore;
+  dashboard?: DashboardStore;
+  driveStatus?: DashboardDriveStatusReader;
   staticDir?: string;
   /** Cached provisioning/secret state; probes must not call Google. Defaults to not ready. */
   isReady?: () => boolean;
@@ -19,6 +26,8 @@ export interface AppOptions {
 export function createApp(options: AppOptions) {
   const app = express();
   const staticDir = resolve(options.staticDir ?? 'dist/web');
+  const telemetry = options.telemetry ?? new UploadTelemetryStore();
+  const dashboard = options.dashboard ?? new DashboardStore(options.uploads.db, { telemetry });
   app.disable('x-powered-by');
   app.set('trust proxy', false);
   // Exact host permitted by the Google adapter; never derive CSP from request input.
@@ -51,6 +60,9 @@ export function createApp(options: AppOptions) {
   app.use('/api', metadataOnly, express.json({ limit: '16kb', strict: true, inflate: false }));
   app.use('/api/auth', createAuthRouter(options.auth, options.appOrigin));
   app.use('/api', createUploadsRouter({ service: options.uploads, auth: options.auth, appOrigin: options.appOrigin }));
+  app.use('/api', createUploadTelemetryRouter({ db: options.uploads.db, auth: options.auth, store: telemetry, appOrigin: options.appOrigin }));
+  app.use('/api', createAdminDashboardRouter({ auth: options.auth, store: dashboard, shares: options.uploads.db,
+    driveStatus: options.driveStatus, appOrigin: options.appOrigin }));
   app.use('/api', (_req, res) => securityError(res, 404, 'NOT_FOUND'));
   app.use(express.static(staticDir, { index: false, dotfiles: 'deny', redirect: false }));
   app.get(/^\/(?:admin\/?|s\/[a-zA-Z0-9_-]{1,128}\/?|)$/u, (_req, res, next) => {

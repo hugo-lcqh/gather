@@ -9,12 +9,30 @@ import type { GoogleDriveAdapter, UploadMetadata } from './google.js';
 import { createRateLimiter, originGuard } from './security.js';
 import { SessionCipher, adminShareDto, adminUploadDto, shareDto, uploadDto } from './upload-store.js';
 import { CHUNK_SIZE_BYTES, ContractValidationError, completeUploadRequestSchema, createShareRequestSchema,
-  idempotencyKeySchema, memberUploadRequestSchema, unlockShareRequestSchema, updateShareRequestSchema } from '../shared/contracts.js';
+  idempotencyKeySchema, memberUploadRequestSchema, unlockShareRequestSchema, updateShareRequestSchema, uuidV4Schema } from '../shared/contracts.js';
 import type { ErrorCode, UploadSessionResponse } from '../shared/contracts.js';
 
 export type UploadDrive = Pick<GoogleDriveAdapter, 'checkFolderAccess' | 'generateFileId' | 'createResumableUploadSession' | 'verifyFile'>;
 export class UploadError extends Error {
-  constructor(readonly status: number, readonly code: ErrorCode, readonly retryable = false) { super(code); }
+  constructor(readonly status: number, readonly code: ErrorCode, readonly retryable = false, readonly retryAfterMs = 2000) { super(code); }
+}
+interface RateBucket { count: number; expires: number }
+/** Bounded fixed windows; checking does not spend a token until the DB commit succeeds. */
+class AllocationRateLimit {
+  private readonly buckets = new Map<string, RateBucket>();
+  constructor(private readonly limit: number, private readonly windowMs: number) {}
+  check(key: string, now: number): RateBucket {
+    for (const [id, bucket] of this.buckets) if (bucket.expires <= now) this.buckets.delete(id);
+    const bucket = this.buckets.get(key);
+    if ((bucket && bucket.count >= this.limit) || (!bucket && this.buckets.size >= 10_000)) {
+      throw new UploadError(429, 'RATE_LIMITED', true, bucket ? bucket.expires - now : this.windowMs);
+    }
+    return bucket ?? { count: 0, expires: now + this.windowMs };
+  }
+  consume(key: string, bucket: RateBucket): void {
+    bucket.count++;
+    this.buckets.set(key, bucket);
+  }
 }
 export interface UploadServiceOptions {
   db: UploaderDatabase; drive: UploadDrive; cipher: SessionCipher; instanceId: string;
@@ -27,6 +45,9 @@ export class UploadService {
   readonly instanceId: string;
   private readonly clock: () => Date;
   private readonly admission: AdmissionLimits;
+  private readonly senderAllocations = new AllocationRateLimit(200, 60 * 60_000);
+  private readonly shareAllocations = new AllocationRateLimit(1000, 60 * 60_000);
+  private readonly createRequests = new AllocationRateLimit(300, 60_000);
   constructor(options: UploadServiceOptions) {
     if (!/^[A-Za-z0-9_-]{1,200}$/u.test(options.instanceId)) throw new TypeError('Invalid uploader instance ID');
     this.db = options.db; this.drive = options.drive; this.cipher = options.cipher;
@@ -54,11 +75,30 @@ export class UploadService {
     if (upload.status !== 'ready') throw new UploadError(409, 'CONFLICT');
     return { id: upload.id, state: 'ready', uploadUrl: this.cipher.decrypt(upload), chunkSizeBytes: CHUNK_SIZE_BYTES, leaseExpiresAt: upload.lease_expires_at };
   }
-  async initiate(slug: string, body: unknown, key: unknown) {
+  async initiate(slug: string, body: unknown, key: unknown, senderId?: string) {
     const share = this.liveShare(slug);
+    const sender = senderId === undefined ? null : uuidV4Schema.parse(senderId);
+    const now = this.clock().getTime();
+    if (sender) this.createRequests.consume(sender, this.createRequests.check(sender, now));
     const input = memberUploadRequestSchema.parse(body);
-    const upload = this.db.createUpload({ share_id: share.id, idempotency_key: idempotencyKeySchema.parse(key),
-      uploader_name: input.uploaderName, file_name: input.name, file_size: input.sizeBytes, mime_type: input.mimeType }, this.admission);
+    const allocationId = randomUUID();
+    let senderBucket: RateBucket | undefined;
+    let shareBucket: RateBucket | undefined;
+    // No awaits between admission, quota checks and commit/consume. A rejected transaction spends nothing.
+    const upload = this.db.transaction(() => {
+      const record = this.db.createUpload({ id: allocationId, share_id: share.id, sender_id: sender,
+        idempotency_key: idempotencyKeySchema.parse(key), uploader_name: input.uploaderName,
+        file_name: input.name, file_size: input.sizeBytes, mime_type: input.mimeType }, this.admission);
+      if (record.id === allocationId && sender) {
+        senderBucket = this.senderAllocations.check(sender, now);
+        shareBucket = this.shareAllocations.check(share.id, now);
+      }
+      return record;
+    });
+    if (senderBucket && shareBucket && sender) {
+      this.senderAllocations.consume(sender, senderBucket);
+      this.shareAllocations.consume(share.id, shareBucket);
+    }
     if (upload.lease_expires_at <= this.clock().toISOString()) throw new UploadError(410, 'SESSION_EXPIRED');
     if (upload.status === 'ready') return this.session(upload);
     if (upload.status !== 'allocating') {
@@ -139,7 +179,6 @@ export function createUploadsRouter(options: { service: UploadService; auth: Aut
   };
   const admin = auth.requireAdmin();
   const unlockLimit = createRateLimiter({ limit: 5 });
-  const issueLimit = createRateLimiter({ limit: 20, windowMs: 60 * 60_000, key: (req) => service.liveShare(slug(req)).id });
   router.get('/admin/shares', admin, (_req, res) => res.json({ shares: db.listShares().map(adminShareDto) }));
   router.post('/admin/shares', admin, async (req, res) => {
     const input = createShareRequestSchema.parse(req.body);
@@ -186,13 +225,18 @@ export function createUploadsRouter(options: { service: UploadService; auth: Aut
     setSessionCookie(res, SHARE_COOKIE, session);
     res.json({ csrfToken: session.csrfToken });
   });
-  router.post('/shares/:slug/uploads', shareAccess, issueLimit, async (req, res) => {
-    const result = await service.initiate(slug(req), req.body, req.headers['idempotency-key']);
+  router.post('/shares/:slug/uploads', shareAccess, async (req, res) => {
+    const senderId = res.locals.auth.senderId as string | undefined;
+    if (!senderId) throw new UploadError(401, 'AUTH_REQUIRED');
+    const result = await service.initiate(slug(req), req.body, req.headers['idempotency-key'], senderId);
     res.status(result.state === 'ready' ? 201 : 202).json(result);
   });
   router.get('/uploads/:id', uploadAccess, (req, res) => res.json(uploadDto(db.getUpload(id(req))!)));
   router.post('/uploads/:id/session', uploadAccess, (req, res) => {
-    completeUploadRequestSchema.parse(req.body); res.json(service.session(db.getUpload(id(req))!));
+    completeUploadRequestSchema.parse(req.body);
+    const upload = db.getUpload(id(req))!;
+    if (!upload.sender_id || upload.sender_id !== res.locals.auth.senderId) throw new UploadError(404, 'NOT_FOUND');
+    res.json(service.session(upload));
   });
   router.post('/uploads/:id/complete', uploadAccess, async (req, res) => {
     completeUploadRequestSchema.parse(req.body);
@@ -206,14 +250,15 @@ export function createUploadsRouter(options: { service: UploadService; auth: Aut
     let mapped = new UploadError(503, 'DRIVE_UNAVAILABLE', true);
     if (error instanceof UploadError) mapped = error;
     else if (error instanceof ContractValidationError || error instanceof RangeError) mapped = new UploadError(400, 'INVALID_REQUEST');
-    else if (error instanceof DatabaseConflictError) mapped = new UploadError(error.code === 'CAPACITY_EXCEEDED' ? 429 : error.code === 'NOT_FOUND' ? 404 : 409, error.code === 'CONFLICT' ? 'CONFLICT' : error.code);
+    else if (error instanceof DatabaseConflictError) mapped = new UploadError(error.code === 'CAPACITY_EXCEEDED' ? 429 : error.code === 'NOT_FOUND' ? 404 : 409, error.code, error.code === 'CAPACITY_EXCEEDED');
     else if (error instanceof GoogleDriveError) {
       const code: ErrorCode = ['INVALID_FOLDER', 'INVALID_UPLOAD_URL'].includes(error.code) ? 'DRIVE_UNAVAILABLE' : error.code as ErrorCode;
       mapped = new UploadError(error.code === 'UPLOAD_MISMATCH' ? 409 : error.code === 'INVALID_FOLDER' ? 400 : 503, code, error.retryable);
     }
-    if (mapped.retryable || mapped.status === 429) res.setHeader('Retry-After', '2');
-    res.status(mapped.status).json({ error: { code: mapped.code, message: 'Request rejected', retryable: mapped.retryable,
-      requestId: randomUUID(), ...(mapped.retryable ? { retryAfterMs: 2000 } : {}) } });
+    const retryable = mapped.retryable || mapped.status === 429;
+    if (retryable) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(mapped.retryAfterMs / 1000))));
+    res.status(mapped.status).json({ error: { code: mapped.code, message: 'Request rejected', retryable,
+      requestId: randomUUID(), ...(retryable ? { retryAfterMs: mapped.retryAfterMs } : {}) } });
   };
   router.use(errors);
   return router;

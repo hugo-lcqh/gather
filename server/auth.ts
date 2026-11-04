@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scrypt as nodeScrypt, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import type { ShareRecord } from './db.js';
@@ -42,10 +42,10 @@ export interface AuthOptions {
   clock?: () => number;
   maxSessions?: number;
 }
-export interface SessionIdentity { role: 'admin' | 'share'; shareId?: string; csrfToken: string }
+export interface SessionIdentity { role: 'admin' | 'share'; shareId?: string; senderId?: string; csrfToken: string }
 export interface IssuedSession extends SessionIdentity { token: string; expiresAt: number }
 interface StoredSession {
-  role: 'admin' | 'share'; shareId?: string; pinHash?: string | null;
+  role: 'admin' | 'share'; shareId?: string; senderId?: string; pinHash?: string | null;
   created: number; lastSeen: number; expires: number;
 }
 function tokenHash(token: string): string { return createHash('sha256').update(token).digest('hex'); }
@@ -79,9 +79,11 @@ export class AuthService {
     if (this.sessions.size >= this.maxSessions) throw new Error('Session capacity exceeded');
     const token = randomBytes(32).toString('base64url');
     const expires = Math.min(now + ABSOLUTE_MS, share?.expires_at ? Date.parse(share.expires_at) : Infinity);
-    const session: StoredSession = { role, created: now, lastSeen: now, expires, ...(share ? { shareId: share.id, pinHash: share.passcode_hash } : {}) };
+    // Sender identity is independently random, never derived from a credential or client input.
+    const identity = { role, ...(share ? { shareId: share.id, senderId: randomUUID() } : {}) };
+    const session: StoredSession = { ...identity, created: now, lastSeen: now, expires, ...(share ? { pinHash: share.passcode_hash } : {}) };
     this.sessions.set(tokenHash(token), session);
-    return { token, role, ...(share ? { shareId: share.id } : {}), csrfToken: this.csrf(token), expiresAt: expires };
+    return { ...identity, token, csrfToken: this.csrf(token), expiresAt: expires };
   }
   async loginAdmin(password: unknown): Promise<IssuedSession | undefined> {
     if (!await verifyPassword(password, await this.adminHash)) return undefined;
@@ -112,7 +114,14 @@ export class AuthService {
       if (!liveShare(share, now) || share.passcode_hash !== session.pinHash) { this.sessions.delete(key); return undefined; }
     }
     session.lastSeen = now;
-    return { role, ...(session.shareId ? { shareId: session.shareId } : {}), csrfToken: this.csrf(token) };
+    return { role, ...(session.shareId ? { shareId: session.shareId, senderId: session.senderId } : {}), csrfToken: this.csrf(token) };
+  }
+  /** Resolve the share from server-side session state, never from untrusted cookie data. */
+  authenticateShare(cookieValue: unknown): SessionIdentity | undefined {
+    if (typeof cookieValue !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(cookieValue)) return undefined;
+    const session = this.sessions.get(tokenHash(cookieValue));
+    if (session?.role !== 'share') return undefined;
+    return this.authenticate(cookieValue, 'share', session.shareId);
   }
   revoke(token: unknown): void { if (typeof token === 'string' && token.length <= 128) this.sessions.delete(tokenHash(token)); }
   requireAdmin(): RequestHandler { return this.guard('admin'); }

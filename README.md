@@ -93,6 +93,14 @@ Lệnh này kiểm tra quyền sở hữu và khả năng thêm file vào thư m
 
 ### Chạy ứng dụng
 
+#### Docker Desktop: một nút Start / Stop cho cả app và tunnel
+
+Xem [hướng dẫn Docker Desktop](docs/docker-desktop.md): chuẩn bị `.env` và thư mục `data`, chạy `docker compose build` rồi `docker compose up -d` một lần. Sau đó bật/tắt project **gdrive-team-uploader** bằng GUI Docker Desktop; mở tab **Logs** để lấy link public và **ADMIN URL**.
+
+- `.env`: `ENABLE_CLOUDFLARE_TUNNEL=true` để tự mở Quick Tunnel và cập nhật `APP_ORIGIN` trong runtime; file `.env` trên host không bị sửa.
+- Local-only: `ENABLE_CLOUDFLARE_TUNNEL=false`, `APP_ORIGIN=http://localhost:3000`; mở `http://localhost:3000/admin`.
+- `./data` được giữ lại qua Stop/Start/rebuild. Tunnel đổi hostname thì phải đăng nhập và chia sẻ link lại; khi bật tunnel chỉ dùng origin HTTPS cho thao tác API.
+
 #### Môi trường phát triển
 
 Giữ `APP_ORIGIN=http://127.0.0.1:5173` cho cấu hình dev ở trên:
@@ -253,6 +261,10 @@ npx tsx tools/google-bootstrap.ts
 This checks folder ownership and the ability to add files; it does not perform OAuth consent, create files, or **prove that browser-to-Drive CORS uploads work**. Run an approved browser/live gate from `APP_ORIGIN` before rollout. External OAuth apps in Testing may receive refresh tokens that expire after 7 days; Internal/Production does not make tokens permanent either. Review the setup guide and Google's current publishing/verification policies before long-term use.
 
 ### Run the application
+
+#### Docker Desktop: one Start / Stop control for the app and tunnel
+
+Follow the [Docker Desktop guide](docs/docker-desktop.md): prepare a private `.env` and writable `data` directory, then build and create the Compose project once. Use the **gdrive-team-uploader** project's GUI Start/Stop buttons afterward; the container **Logs** tab displays the public URL and **ADMIN URL**. Set `ENABLE_CLOUDFLARE_TUNNEL=true` to obtain a Quick Tunnel URL and override `APP_ORIGIN` at runtime without editing the host file. For local-only use, set it to `false` with `APP_ORIGIN=http://localhost:3000`. SQLite persists in `./data`; tunnel restarts can change the hostname and require signing in and sharing new links.
 
 #### Development
 

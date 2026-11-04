@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { ALLOWED_MIME_TYPES, ERROR_CODES, MAX_FILE_BYTES, UPLOAD_STATUSES, normalizeFileName, parseByteSize } from '../shared/contracts.js';
+import { ALLOWED_MIME_TYPES, ERROR_CODES, MAX_FILE_BYTES, UPLOAD_STATUSES, normalizeFileName, parseByteSize, uuidV4Schema } from '../shared/contracts.js';
 import type { ErrorCode, UploadStatus } from '../shared/contracts.js';
 
 export interface ShareRecord {
@@ -11,7 +11,7 @@ export interface ShareRecord {
   created_at: string; active: boolean;
 }
 export interface UploadRecord {
-  id: string; share_id: string | null; member_id: string | null;
+  id: string; share_id: string | null; member_id: string | null; sender_id: string | null;
   idempotency_key: string; request_hash: string; drive_file_id: string | null;
   uploader_name: string; file_name: string; file_size: number; mime_type: string;
   status: UploadStatus; google_offset: number; reserved_bytes: number;
@@ -26,11 +26,14 @@ export interface CreateShareInput {
 }
 export type UpdateShareInput = Partial<Pick<ShareRecord, 'title' | 'passcode_hash' | 'max_file_bytes' | 'expires_at' | 'active'>>;
 export interface CreateUploadInput {
-  id?: string; share_id?: string | null; member_id?: string | null;
+  id?: string; share_id?: string | null; member_id?: string | null; sender_id?: string | null;
   idempotency_key: string; uploader_name: string; file_name: string;
   file_size: number; mime_type: string; drive_file_id?: string | null;
 }
-export interface AdmissionLimits { maxActive?: number; maxActivePerMember?: number; availableBytes?: number }
+export interface AdmissionLimits {
+  maxActive?: number; maxActivePerMember?: number; maxActivePerSender?: number;
+  maxActivePerShare?: number; availableBytes?: number;
+}
 export interface UploadPatch {
   drive_file_id?: string;
   google_offset?: number;
@@ -75,13 +78,14 @@ function strictKeys(value: object, keys: readonly string[]): void {
     if (typeof key !== 'string' || !keys.includes(key)) throw new TypeError('Unknown database field');
   }
 }
-function schemaSql(): string {
-  // Source execution uses the adjacent file; bundled deployments keep server/schema.sql.
-  const adjacent = new URL('./schema.sql', import.meta.url);
+function schemaSql(version: 1 | 2): string {
+  // Source execution uses adjacent files; bundled deployments keep server/schema*.sql.
+  const file = version === 1 ? 'schema.sql' : 'schema-v2.sql';
+  const adjacent = new URL(`./${file}`, import.meta.url);
   try { return readFileSync(adjacent, 'utf8'); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return readFileSync(resolve('server/schema.sql'), 'utf8');
+    return readFileSync(resolve('server', file), 'utf8');
   }
 }
 
@@ -112,10 +116,11 @@ export class UploaderDatabase {
     this.transaction(() => {
       this.connection.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT');
       const versions = this.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[];
-      if (versions.some(({ version }) => version !== 1)) throw new Error('Unsupported database schema version');
-      if (versions.length === 0) {
-        this.connection.exec(schemaSql());
-        this.connection.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)').run(this.now());
+      if (versions.some(({ version }, index) => version !== index + 1 || (version !== 1 && version !== 2))) throw new Error('Unsupported database schema version');
+      for (const version of [1, 2] as const) {
+        if (versions.some((applied) => applied.version === version)) continue;
+        this.connection.exec(schemaSql(version));
+        this.connection.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(version, this.now());
       }
     });
   }
@@ -185,7 +190,7 @@ export class UploaderDatabase {
   }
   /** Same scope/key + same normalized payload returns the existing reservation. */
   createUpload(input: CreateUploadInput, limits: AdmissionLimits = {}): UploadRecord {
-    strictKeys(input, ['id', 'share_id', 'member_id', 'idempotency_key', 'uploader_name', 'file_name', 'file_size', 'mime_type', 'drive_file_id']);
+    strictKeys(input, ['id', 'share_id', 'member_id', 'sender_id', 'idempotency_key', 'uploader_name', 'file_name', 'file_size', 'mime_type', 'drive_file_id']);
     const fileName = normalizeFileName(input.file_name);
     const size = parseByteSize(input.file_size);
     if (!ALLOWED_MIME_TYPES.includes(input.mime_type as typeof ALLOWED_MIME_TYPES[number])) throw new TypeError('Invalid MIME type');
@@ -193,11 +198,14 @@ export class UploaderDatabase {
     const key = nonempty(input.idempotency_key, 'idempotency_key', 128);
     const shareId = input.share_id ?? null;
     const memberId = input.member_id ?? null;
+    const senderId = input.sender_id == null ? null : uuidV4Schema.parse(input.sender_id);
     if (!shareId && !memberId) throw new TypeError('Upload requires a share or member');
     const hash = createHash('sha256').update(JSON.stringify([shareId, memberId, fileName, size, input.mime_type, uploader])).digest('hex');
     const maxActive = limits.maxActive ?? 16;
     const perMember = limits.maxActivePerMember ?? 2;
-    for (const value of [maxActive, perMember]) {
+    const perSender = limits.maxActivePerSender ?? 4;
+    const perShare = limits.maxActivePerShare ?? 8;
+    for (const value of [maxActive, perMember, perSender, perShare]) {
       if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Invalid admission limit');
     }
     if (limits.availableBytes !== undefined && (!Number.isSafeInteger(limits.availableBytes) || limits.availableBytes < 0)) throw new TypeError('Invalid available bytes');
@@ -227,18 +235,23 @@ export class UploaderDatabase {
         ? this.connection.prepare('SELECT * FROM uploads WHERE member_id = ? AND idempotency_key = ?').get(memberId, key)
         : this.connection.prepare('SELECT * FROM uploads WHERE member_id IS NULL AND share_id = ? AND idempotency_key = ?').get(shareId, key)) as UploadRecord | undefined;
       if (existing) {
+        // A key is share-scoped, not a credential: a new sender cannot claim an old capability.
+        if (existing.sender_id !== senderId) throw new DatabaseConflictError('NOT_FOUND');
         if (existing.request_hash !== hash) throw new DatabaseConflictError('CONFLICT');
         return existing;
       }
       const active = (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE reserved_bytes > 0').get() as { count: number }).count;
       const memberActive = memberId ? (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE member_id = ? AND reserved_bytes > 0').get(memberId) as { count: number }).count : 0;
-      if (active >= maxActive || memberActive >= perMember || (limits.availableBytes !== undefined && size > limits.availableBytes - this.reservedBytes())) throw new DatabaseConflictError('CAPACITY_EXCEEDED');
+      const senderActive = senderId ? (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE sender_id = ? AND reserved_bytes > 0').get(senderId) as { count: number }).count : 0;
+      const shareActive = shareId ? (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE share_id = ? AND reserved_bytes > 0').get(shareId) as { count: number }).count : 0;
+      if (active >= maxActive || memberActive >= perMember || senderActive >= perSender || shareActive >= perShare ||
+          (limits.availableBytes !== undefined && size > limits.availableBytes - this.reservedBytes())) throw new DatabaseConflictError('CAPACITY_EXCEEDED');
       const id = nonempty(input.id ?? randomUUID(), 'id');
       const driveId = input.drive_file_id == null ? null : nonempty(input.drive_file_id, 'drive_file_id');
       const lease = new Date(Date.parse(now) + 24 * 60 * 60 * 1000).toISOString();
       this.connection.prepare(`INSERT INTO uploads
-        (id,share_id,member_id,idempotency_key,request_hash,drive_file_id,uploader_name,file_name,file_size,mime_type,reserved_bytes,lease_expires_at,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shareId, memberId, key, hash, driveId, uploader, fileName, size, input.mime_type, size, lease, now, now);
+        (id,share_id,member_id,sender_id,idempotency_key,request_hash,drive_file_id,uploader_name,file_name,file_size,mime_type,reserved_bytes,lease_expires_at,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shareId, memberId, senderId, key, hash, driveId, uploader, fileName, size, input.mime_type, size, lease, now, now);
       return this.getUpload(id)!;
     });
   }

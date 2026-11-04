@@ -4,6 +4,9 @@ import type {
   GetShareResponse, UnlockShareResponse, MemberUploadRequest, CreateUploadRequest,
   CreateUploadResponse, GetUploadResponse, ReissueSessionResponse,
   CompleteUploadResponse, CancelUploadResponse, ErrorCode,
+  AnalyticsQuery, AnalyticsResponse, UploadersQuery, UploadersResponse,
+  AdminUploadsQuery, AdminUploadsResponse, DriveStatusQuery, DriveStatusResponse,
+  UploadProgressRequest, UploadProgressResponse,
 } from '../shared/contracts';
 import { ERROR_CODES } from '../shared/contracts';
 
@@ -31,6 +34,26 @@ const segment = (value: string): string => {
   return encodeURIComponent(value);
 };
 
+const queryPath = (path: string, fields: Record<string, string | number | undefined>): string => {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
+  return query.size ? `${path}?${query}` : path;
+};
+
+/** Preserve rate-limit deadlines, including HTTP dates; never retry before either hint. */
+const retryAfterMs = (header: string | null, bodyDelay: unknown): number => {
+  let headerDelay = 0;
+  if (header !== null) {
+    const value = header.trim();
+    if (/^\d+$/.test(value)) headerDelay = Number(value) * 1000;
+    else if (/^[A-Za-z]{3},? /.test(value)) headerDelay = Date.parse(value) - Date.now();
+  }
+  const safeDelay = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return Math.max(safeDelay(headerDelay), safeDelay(bodyDelay));
+};
+
 /** Same-origin JSON only. CSRF stays in this instance's memory; no media is accepted. */
 export class ApiClient {
   private csrfToken: string | undefined;
@@ -42,7 +65,8 @@ export class ApiClient {
   private async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, key?: string): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const csrf = path.startsWith('/api/shares/') || path.startsWith('/api/uploads/') ? this.shareCsrfToken : this.csrfToken;
+    const shareAuth = path.startsWith('/api/shares/') || path.startsWith('/api/uploads/');
+    const csrf = shareAuth ? this.shareCsrfToken : this.csrfToken;
     if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf;
     if (key) headers['Idempotency-Key'] = key;
     let response: Response;
@@ -56,17 +80,23 @@ export class ApiClient {
       throw new ApiError('DRIVE_UNAVAILABLE', 0, true);
     }
     if (!response.ok) {
+      if (response.status === 401) {
+        if (shareAuth) this.shareCsrfToken = undefined;
+        else this.csrfToken = undefined;
+      }
       const payload = await response.json().catch(() => null);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const error = payload?.error;
       const code: ErrorCode = ERROR_CODES.includes(error?.code) ? error.code : 'INVALID_REQUEST';
-      if (response.status === 401) this.clearCredentials();
-      const retryAfter = Number(response.headers.get('Retry-After')) * 1000;
       throw new ApiError(code, response.status, error?.retryable === true,
-        Math.min(60_000, Math.max(0, Number.isFinite(error?.retryAfterMs) ? error.retryAfterMs : Number.isFinite(retryAfter) ? retryAfter : 0)));
+        retryAfterMs(response.headers.get('Retry-After'), error?.retryAfterMs));
     }
     if (response.status === 204) return undefined as T;
     try { return await response.json() as T; }
-    catch { throw new ApiError('INVALID_REQUEST', response.status, false); }
+    catch {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      throw new ApiError('INVALID_REQUEST', response.status, false);
+    }
   }
 
   async login(input: AdminLogin): Promise<AdminSession> {
@@ -81,13 +111,32 @@ export class ApiClient {
   }
   async logout(): Promise<void> {
     try { await this.request('/api/auth/logout', 'POST', {}); }
-    finally { this.clearCredentials(); }
+    finally { this.csrfToken = undefined; }
   }
   listShares(signal?: AbortSignal): Promise<ListSharesResponse> { return this.request('/api/admin/shares', 'GET', undefined, signal); }
   createShare(input: CreateShareRequest): Promise<CreateShareResponse> { return this.request('/api/admin/shares', 'POST', input); }
   updateShare(id: string, input: UpdateShareRequest): Promise<UpdateShareResponse> { return this.request(`/api/admin/shares/${segment(id)}`, 'PATCH', input); }
   deleteShare(id: string): Promise<void> { return this.request(`/api/admin/shares/${segment(id)}`, 'DELETE', {}); }
   listShareUploads(id: string, signal?: AbortSignal): Promise<ListUploadsResponse> { return this.request(`/api/admin/shares/${segment(id)}/uploads`, 'GET', undefined, signal); }
+  getAnalytics(query: AnalyticsQuery = {}, signal?: AbortSignal): Promise<AnalyticsResponse> {
+    const { shareId, from, to } = query;
+    return this.request(queryPath('/api/admin/analytics', { shareId, from, to }), 'GET', undefined, signal);
+  }
+  listUploaders(query: Partial<UploadersQuery> = {}, signal?: AbortSignal): Promise<UploadersResponse> {
+    const { shareId, from, to, limit, cursor } = query;
+    return this.request(queryPath('/api/admin/uploaders', { shareId, from, to, limit, cursor }), 'GET', undefined, signal);
+  }
+  listAdminUploads(query: Partial<AdminUploadsQuery> = {}, signal?: AbortSignal): Promise<AdminUploadsResponse> {
+    const { shareId, state, limit, cursor } = query;
+    return this.request(queryPath('/api/admin/uploads', { shareId, state, limit, cursor }), 'GET', undefined, signal);
+  }
+  getDriveStatus(query: DriveStatusQuery = {}, signal?: AbortSignal): Promise<DriveStatusResponse> {
+    return this.request(queryPath('/api/admin/drive-status', { shareId: query.shareId }), 'GET', undefined, signal);
+  }
+  reportUploadProgress(id: string, input: UploadProgressRequest, signal?: AbortSignal): Promise<UploadProgressResponse> {
+    const { sequence, observedBytes, phase } = input;
+    return this.request(`/api/uploads/${segment(id)}/progress`, 'POST', { sequence, observedBytes, phase }, signal);
+  }
   getShare(slug: string, signal?: AbortSignal): Promise<GetShareResponse> { return this.request(`/api/shares/${segment(slug)}`, 'GET', undefined, signal); }
   async unlockShare(slug: string, passcode: string): Promise<UnlockShareResponse> {
     const result = await this.request<UnlockShareResponse>(`/api/shares/${segment(slug)}/unlock`, 'POST', passcode === '' ? {} : { passcode });

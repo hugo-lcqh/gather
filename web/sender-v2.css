@@ -1,0 +1,28 @@
+/* Sender summary uses the existing light/dark surface, ink and accent tokens. */
+.batch-summary { margin-top: 24px; padding: 16px; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--paper); }
+.batch-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.batch-heading > div { min-width: 0; }
+.batch-heading p, .batch-summary > .muted { font-size: .8rem; overflow-wrap: anywhere; }
+.batch-percent { font-size: 1.65rem; font-weight: 550; font-variant-numeric: tabular-nums; }
+.batch-progress { height: 8px; }
+.batch-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+.batch-metrics > div { min-width: 0; }
+.batch-metrics dt { color: var(--muted); font-size: .75rem; }
+.batch-metrics dd { margin: 4px 0 0; font-size: .95rem; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.batch-counts { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 16px 0; margin: 0; list-style: none; border-top: 1px solid var(--line); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.batch-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; margin-block: 8px 16px; }
+.batch-controls label { flex: 1 1 180px; min-width: 0; }
+.batch-controls button { max-width: 100%; white-space: normal; }
+.batch-help { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.batch-help + .batch-help { margin-top: 8px; }
+@media (max-width: 400px) {
+  .batch-metrics { grid-template-columns: minmax(0, 1fr); }
+  .batch-controls { align-items: stretch; flex-direction: column; }
+  .batch-controls label { flex-basis: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .batch-progress > span { transition: none; } }
+@media (forced-colors: active) {
+  .batch-summary { border-color: CanvasText; }
+  .batch-summary .batch-progress { height: 8px; border: 1px solid CanvasText; }
+  .batch-progress > span { background: Highlight; forced-color-adjust: none; }
+}

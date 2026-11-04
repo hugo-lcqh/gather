@@ -1,0 +1,504 @@
+import { test as base, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { createApp } from '../../server/app.js';
+import { AuthService, hashPin } from '../../server/auth.js';
+import { UploaderDatabase } from '../../server/db.js';
+import type { ShareRecord, UploadRecord } from '../../server/db.js';
+import { DriveStatusCache } from '../../server/drive-status.js';
+import { DashboardStore } from '../../server/dashboard-store.js';
+import { GoogleDriveError } from '../../server/google.js';
+import type { UploadMetadata } from '../../server/google.js';
+import { SessionCipher } from '../../server/upload-store.js';
+import { UploadService } from '../../server/uploads.js';
+import { UploadTelemetryStore } from '../../server/upload-telemetry.js';
+
+// Real built React UI, HTTP middleware, auth, SQLite, scheduler and telemetry.
+// Only Google is mocked. No live credentials, external media or performance benchmark.
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((yes) => { release = yes; });
+  return { promise, release };
+}
+interface Harness {
+  origin: string;
+  db: UploaderDatabase;
+  auth: AuthService;
+  password: string;
+  metadata: Map<string, UploadMetadata>;
+  verification: ReturnType<typeof deferred>;
+  verifying: Set<string>;
+  holdVerification: boolean;
+  advance: (ms: number) => void;
+  share: (title?: string, folder?: string) => ShareRecord;
+}
+const test = base.extend<{ app: Harness }>({
+  app: async ({ browserName }, use) => {
+    test.info().annotations.push({ type: 'browser', description: browserName });
+    let offset = 0;
+    const clock = () => Date.now() + offset;
+    const db = new UploaderDatabase(':memory:', () => new Date(clock()));
+    const metadata = new Map<string, UploadMetadata>();
+    const verification = deferred();
+    const verifying = new Set<string>();
+    const password = 'v2-acceptance-password-only';
+    const auth = new AuthService({ shares: db, adminPassword: password, sessionPepper: 'v2-qa-session-pepper-at-least-32-bytes', clock });
+    const drive = {
+      checkFolderAccess: async (folderId: string) => {
+        if (folderId === 'forbidden-folder') throw new GoogleDriveError('INVALID_FOLDER');
+        return { folderId, ownerPermissionId: 'qa-owner', storageQuota: {} };
+      },
+      generateFileId: async () => `qa-${randomUUID()}`,
+      createResumableUploadSession: async (meta: UploadMetadata) => {
+        metadata.set(meta.uploadId, meta);
+        return { fileId: meta.fileId, uploadUrl: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${meta.uploadId}&uploadType=resumable` };
+      },
+      verifyFile: async (meta: UploadMetadata) => {
+        verifying.add(meta.uploadId);
+        if (app.holdVerification) await verification.promise;
+        return { id: meta.fileId, name: meta.name, mimeType: meta.mimeType, size: String(meta.sizeBytes), parents: [meta.folderId], owners: [{ permissionId: 'qa-owner' }], trashed: false, appProperties: { uploaderUploadId: meta.uploadId, uploaderInstanceId: 'v2-qa' } };
+      },
+    };
+    const uploads = new UploadService({ db, drive, cipher: new SessionCipher(new Map([[1, Buffer.alloc(32, 19)]]), 1), instanceId: 'v2-qa', clock: () => new Date(clock()) });
+    const driveStatus = new DriveStatusCache({ drive, defaultFolderId: 'default-folder', shares: db, clock });
+    const server = createServer();
+    await new Promise<void>((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes); });
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const app: Harness = { origin, db, auth, password, metadata, verification, verifying, holdVerification: false,
+      advance: (ms) => { offset += ms; },
+      share: (title = 'QA synthetic share', folder = 'qa-folder') => db.createShare({ title, folder_id: folder, max_file_bytes: 10 * 1024 ** 2 }),
+    };
+    const telemetry = new UploadTelemetryStore({ clock });
+    const dashboard = new DashboardStore(db, { clock: () => new Date(clock()), telemetry });
+    server.on('request', createApp({ appOrigin: origin, auth, uploads, telemetry, dashboard, driveStatus, staticDir: resolve('dist/web'), isReady: () => true }));
+    try { await use(app); }
+    finally {
+      verification.release();
+      await driveStatus.close();
+      await new Promise<void>((yes, no) => { server.close((error) => error ? no(error) : yes()); server.closeAllConnections(); });
+      db.close();
+    }
+  },
+});
+const mediaPattern = 'https://www.googleapis.com/upload/drive/v3/files?upload_id=*';
+const file = (name: string, bytes = 1024) => ({ name, mimeType: name.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg', buffer: Buffer.alloc(bytes, 1) });
+async function googleOK(page: Page) {
+  await page.route(mediaPattern, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
+}
+async function login(page: Page, app: Harness) {
+  await page.goto(`${app.origin}/admin`);
+  await page.getByLabel('Mật khẩu Admin').fill(app.password);
+  await page.getByRole('button', { name: 'Đăng nhập Admin', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Tổng quan upload' })).toBeVisible();
+}
+async function enter(page: Page, app: Harness, share: ShareRecord, name = 'QA sender', pin?: string) {
+  await page.goto(`${app.origin}/s/${share.slug}`);
+  await page.getByLabel('Tên người gửi').fill(name);
+  if (pin) await page.getByLabel('Mã PIN', { exact: true }).fill(pin);
+  const unlocked = page.waitForResponse((response) => response.url().endsWith('/unlock') && response.ok());
+  await page.getByRole('button', { name: 'Tiếp tục', exact: true }).click();
+  const { csrfToken } = await (await unlocked).json() as { csrfToken: string };
+  await expect(page.getByRole('heading', { name: `Xin chào, ${name}.`, exact: true })).toBeVisible();
+  return csrfToken;
+}
+const summary = (page: Page) => page.getByRole('region', { name: 'Tiến độ tổng thể', exact: true });
+const overall = (page: Page) => page.getByRole('progressbar', { name: 'Tiến độ tổng thể', exact: true });
+const monitor = (page: Page) => page.getByRole('region', { name: 'Bảng giám sát upload', exact: true });
+const stat = (page: Page, label: string) => page.locator('.admin-stats > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
+async function noOverflow(page: Page) {
+  expect(await page.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }))).toEqual({ width: 360, scroll: 360 });
+}
+function seed(app: Harness, share: ShareRecord, name: string, senderId: string | null, state: 'completed' | 'failed' | 'ready' = 'completed', mime = 'image/jpeg', completedAt?: string): UploadRecord {
+  let row = app.db.createUpload({ share_id: share.id, sender_id: senderId, idempotency_key: randomUUID(), drive_file_id: `seed-${randomUUID()}`, uploader_name: name, file_name: `synthetic-${randomUUID()}.${mime === 'video/mp4' ? 'mp4' : 'jpg'}`, mime_type: mime, file_size: 1024 });
+  row = app.db.updateUpload(row.id, 'allocating', 'initiating')!;
+  row = app.db.updateUpload(row.id, 'initiating', 'ready')!;
+  if (state === 'failed') row = app.db.updateUpload(row.id, 'ready', 'failed')!;
+  if (state === 'completed') {
+    row = app.db.updateUpload(row.id, 'ready', 'verifying')!;
+    row = app.db.updateUpload(row.id, 'verifying', 'completed')!;
+    if (completedAt) app.db.connection.prepare('UPDATE uploads SET completed_at = ? WHERE id = ?').run(completedAt, row.id);
+  }
+  return row;
+}
+
+test('AC-A1/A2: full DB totals, duplicate identities, legacy, date/share filters and both pagers', async ({ page, app }) => {
+  const share = app.share('Main scope');
+  const other = app.share('Other scope');
+  const from = new Date('2026-11-01T00:00').toISOString();
+  const to = new Date('2026-11-02T00:00').toISOString();
+  for (let index = 0; index < 101; index++) seed(app, share, index < 2 ? 'Trùng tên' : `Synthetic ${index}`, `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`, 'completed', index % 2 ? 'video/mp4' : 'image/jpeg', index === 100 ? to : from);
+  seed(app, share, 'Legacy synthetic', null, 'completed', 'image/jpeg', from);
+  seed(app, other, 'Other A', randomUUID()); seed(app, other, 'Other B', randomUUID());
+  seed(app, share, 'Active only', randomUUID(), 'ready'); seed(app, share, 'Failed only', randomUUID(), 'failed');
+  await login(page, app);
+  await expect(stat(page, 'Tổng file')).toHaveText('104');
+  await expect(stat(page, 'Ảnh')).toHaveText('54');
+  await expect(stat(page, 'Video')).toHaveText('50');
+  await expect(stat(page, 'File khác')).toHaveText('0');
+  const uploaders = page.getByRole('region', { name: 'Bảng người upload' });
+  await expect(uploaders.locator('tbody tr')).toHaveCount(50);
+  await expect(uploaders.getByText('Trùng tên', { exact: false })).toHaveCount(2);
+  await expect(uploaders.getByText('Dữ liệu cũ — nhóm theo tên, có thể gồm nhiều người')).toBeVisible();
+  await page.getByRole('button', { name: 'Trang sau người upload', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Phân trang người upload' })).toContainText('Trang 2');
+  await expect(stat(page, 'Tổng file')).toHaveText('104');
+  await page.getByRole('combobox', { name: 'Danh sách upload', exact: true }).selectOption('terminal');
+  await expect(monitor(page).locator('tbody tr')).toHaveCount(50);
+  await page.getByRole('button', { name: 'Trang sau upload', exact: true }).click();
+  await expect(page.getByRole('navigation', { name: 'Phân trang upload', exact: true })).toContainText('Trang 2');
+  await page.getByLabel('Phạm vi link').selectOption(share.id);
+  await page.getByRole('button', { name: 'Áp dụng bộ lọc' }).click();
+  await expect(stat(page, 'Tổng file')).toHaveText('102');
+  await expect(page.getByRole('button', { name: 'Trang trước người upload', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Trang trước upload', exact: true })).toBeDisabled();
+  await page.getByLabel('Hoàn tất từ').fill('2026-11-01T00:00');
+  await page.getByRole('button', { name: 'Áp dụng bộ lọc' }).click();
+  await expect(page.getByRole('alert')).toContainText('Chọn đủ thời gian');
+  await page.getByLabel('Hoàn tất trước').fill('2026-11-02T00:00');
+  const response = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/admin/analytics' && new URL(res.url()).searchParams.has('from'));
+  await page.getByRole('button', { name: 'Áp dụng bộ lọc' }).click();
+  const data = await (await response).json();
+  expect(data.completed).toEqual({ files: 101, bytes: 101 * 1024, byKind: { image: 51, video: 50, other: 0 }, senderGroups: 101 });
+  expect(data.scope).toEqual({ shareId: share.id, from, to });
+  expect(data.current).toMatchObject({ active: 1, failed: 1 });
+  await expect(stat(page, 'Tổng file')).toHaveText('101');
+  await expect(page.getByText(/Hiện tại \(không lọc ngày\):/)).toContainText('1 đang xử lý · 1 thất bại');
+});
+
+test('AC-S1/S2: six deferred files, default three, live concurrency change, isolated failure, verify gate and retry', async ({ page, app }) => {
+  const share = app.share();
+  const media = deferred();
+  app.holdVerification = true;
+  const started = new Set<string>();
+  const failed = new Set<string>();
+  await page.route(mediaPattern, async (route) => {
+    const id = new URL(route.request().url()).searchParams.get('upload_id')!;
+    const meta = app.metadata.get(id)!;
+    started.add(id);
+    await media.promise;
+    const fail = meta.name === 'six-2.jpg' && !failed.has(id);
+    if (fail) failed.add(id);
+    await route.fulfill({ status: fail ? 400 : 200, body: '{}' });
+  });
+  try {
+    await enter(page, app, share);
+    await expect(page.getByLabel('Số luồng upload đồng thời')).toHaveValue('3');
+    await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(Array.from({ length: 6 }, (_, i) => file(`six-${i}.jpg`)));
+    await expect.poll(() => started.size).toBe(3);
+    await expect(summary(page).getByLabel('Số file theo trạng thái')).toContainText('Đang chờ: 3');
+    await page.getByLabel('Số luồng upload đồng thời').selectOption('1');
+    expect(started.size).toBe(3);
+    await page.getByLabel('Số luồng upload đồng thời').selectOption('4');
+    await expect.poll(() => started.size).toBe(4);
+    media.release();
+    // The client-failed file retains its server reservation; three verifying files fill the sender cap of four.
+    await expect.poll(() => app.verifying.size).toBe(3);
+    await expect(page.locator('.file-row').filter({ hasText: 'six-2.jpg' })).toContainText('Chưa tải lên được');
+    await expect(overall(page)).not.toHaveAttribute('aria-valuenow', '100');
+    await expect(page.getByRole('button', { name: 'Xóa đợt đã kết thúc' })).toBeDisabled();
+    expect(app.db.listUploads().filter((row) => row.status === 'completed')).toHaveLength(0);
+    app.verification.release();
+    await expect(summary(page)).toContainText('Đã lưu: 5');
+    await expect(summary(page)).toContainText('Lỗi: 1');
+    await expect(overall(page)).not.toHaveAttribute('aria-valuenow', '100');
+    await page.getByRole('button', { name: 'Thử lại six-2.jpg', exact: true }).click();
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+    expect(app.db.listUploads()).toHaveLength(6);
+    expect(app.db.reservedBytes()).toBe(0);
+    await page.getByRole('button', { name: 'Bỏ khỏi danh sách six-0.jpg', exact: true }).click();
+    await expect(page.locator('.file-row')).toHaveCount(5);
+    await expect(summary(page)).toContainText('Đã lưu: 6');
+    await page.getByRole('button', { name: 'Xóa đợt đã kết thúc' }).click();
+    await expect(page.locator('.file-row')).toHaveCount(0);
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '0');
+    expect(app.db.listUploads()).toHaveLength(6);
+  } finally { media.release(); app.verification.release(); }
+});
+
+test('AC-A3/SEC1: sender to admin observation, spoof rejection, stale/missing and verified history', async ({ page, app, browser }) => {
+  const share = app.share();
+  const media = deferred();
+  await page.route(mediaPattern, async (route) => { await media.promise; await route.fulfill({ status: 200, body: '{}' }); });
+  const admin = await page.context().newPage();
+  await admin.clock.install();
+  await admin.clock.pauseAt(new Date());
+  const outsider = await browser.newContext();
+  try {
+    await login(admin, app);
+    const csrf = await enter(page, app, share, 'Same name');
+    await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(file('observed.jpg'));
+    await expect.poll(() => app.db.listUploads().length).toBe(1);
+    const upload = app.db.listUploads()[0];
+    await expect.poll(() => app.db.getUpload(upload.id)?.status).toBe('ready');
+    const sent = await page.evaluate(async ({ id, csrfToken }) => {
+      const response = await fetch(`/api/uploads/${id}/progress`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify({ sequence: 10000, observedBytes: 1024, phase: 'verifying' }) });
+      return { status: response.status, body: await response.json() };
+    }, { id: upload.id, csrfToken: csrf });
+    expect(sent).toMatchObject({ status: 200, body: { accepted: true } });
+    await admin.clock.runFor(2000);
+    await expect(monitor(admin).getByRole('progressbar', { name: 'Tiến trình observed.jpg' })).toHaveAttribute('value', '99');
+    expect(app.db.getUpload(upload.id)).toMatchObject({ status: 'ready', google_offset: 0, completed_at: null, reserved_bytes: 1024 });
+    const stranger = await outsider.newPage();
+    const strangerCsrf = await enter(stranger, app, share, 'Same name');
+    const denied = await stranger.evaluate(async ({ id, csrfToken }) => (await fetch(`/api/uploads/${id}/progress`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify({ sequence: 10001, observedBytes: 1024, phase: 'uploading' }) })).status, { id: upload.id, csrfToken: strangerCsrf });
+    expect(denied).toBe(404);
+    expect((await outsider.request.get(`${app.origin}/api/admin/analytics`)).status()).toBe(401);
+    seed(app, share, 'No signal', randomUUID(), 'ready');
+    app.advance(11_001);
+    await admin.clock.runFor(2000);
+    await expect(monitor(admin)).toContainText('Tín hiệu cũ');
+    await expect(monitor(admin)).toContainText('Chưa có tín hiệu');
+    media.release();
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+    await admin.clock.runFor(2000);
+    await expect(monitor(admin).getByRole('row').filter({ hasText: 'observed.jpg' })).toHaveCount(0);
+    await admin.getByRole('combobox', { name: 'Danh sách upload', exact: true }).selectOption('terminal');
+    await expect(monitor(admin)).toContainText('observed.jpg');
+    await expect(monitor(admin)).toContainText('✓ Đã xác minh · 100%');
+  } finally { media.release(); await outsider.close(); await admin.close(); }
+});
+
+test('AC-S2: 1 MiB plus 9 MiB is byte weighted, sequentially chunked and capped until verification', async ({ page, app }) => {
+  const firstLarge = deferred();
+  const finalLarge = deferred();
+  const ranges: string[] = [];
+  await page.route(mediaPattern, async (route) => {
+    const id = new URL(route.request().url()).searchParams.get('upload_id')!;
+    if (app.metadata.get(id)!.name === 'large.mp4') {
+      const range = route.request().headers()['content-range'];
+      ranges.push(range);
+      if (ranges.length === 1) {
+        await firstLarge.promise;
+        await route.fulfill({ status: 308, headers: { Range: `bytes=0-${8 * 1024 ** 2 - 1}`, 'Access-Control-Allow-Origin': app.origin, 'Access-Control-Expose-Headers': 'Range' }, body: '' });
+        return;
+      }
+      await finalLarge.promise;
+    }
+    await route.fulfill({ status: 200, body: '{}' });
+  });
+  try {
+    await enter(page, app, app.share());
+    await page.getByLabel('Số luồng upload đồng thời').selectOption('2');
+    await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles([file('small.jpg', 1024 ** 2), file('large.mp4', 9 * 1024 ** 2)]);
+    await expect(page.locator('.file-row').filter({ hasText: 'small.jpg' })).toContainText('Đã lưu vào Drive');
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '10');
+    firstLarge.release();
+    await expect.poll(() => ranges.length).toBe(2);
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '90');
+    app.holdVerification = true;
+    finalLarge.release();
+    await expect(page.locator('.file-row').filter({ hasText: 'large.mp4' })).toContainText('Đang xác minh');
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '99');
+    await expect(summary(page)).toContainText('Đang xác minh');
+    app.verification.release();
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+    expect(ranges).toEqual(['bytes 0-8388607/9437184', 'bytes 8388608-9437183/9437184']);
+  } finally { firstLarge.release(); finalLarge.release(); app.verification.release(); }
+});
+
+test('AC-A3: real browser reporter plus foreground polling exposes observed state within five fake seconds', async ({ page, app }) => {
+  const media = deferred();
+  const admin = await page.context().newPage();
+  await page.clock.install(); await page.clock.pauseAt(new Date());
+  await admin.clock.install(); await admin.clock.pauseAt(new Date());
+  let reported = 0;
+  page.on('response', (response) => { if (response.url().endsWith('/progress') && response.ok()) reported++; });
+  await page.route(mediaPattern, async (route) => { await media.promise; await route.fulfill({ status: 200, body: '{}' }); });
+  try {
+    await login(admin, app);
+    await enter(page, app, app.share());
+    await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(file('reporter.jpg'));
+    await expect.poll(() => app.metadata.size).toBe(1);
+    await page.clock.runFor(2000);
+    await expect.poll(() => reported).toBeGreaterThan(0);
+    await admin.clock.runFor(2000);
+    await expect(monitor(admin)).toContainText('reporter.jpg');
+    await expect(monitor(admin)).toContainText('Tín hiệu trực tiếp');
+    await expect(monitor(admin).getByRole('progressbar', { name: 'Tiến trình reporter.jpg' })).toBeVisible();
+    expect(app.db.listUploads()[0]).toMatchObject({ status: 'ready', completed_at: null, google_offset: 0 });
+    media.release();
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+  } finally { media.release(); await admin.close(); }
+});
+
+test('AC-S3: fifty files finish through four slots without legacy issue limit; telemetry outage is nonblocking', async ({ page, app }) => {
+  await googleOK(page);
+  await page.route('**/api/uploads/*/progress', (route) => route.abort('connectionfailed'));
+  await enter(page, app, app.share());
+  await page.getByLabel('Số luồng upload đồng thời').selectOption('4');
+  await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(Array.from({ length: 50 }, (_, i) => file(`batch-${i}.jpg`, 8)));
+  await expect(overall(page)).toHaveAttribute('aria-valuenow', '100', { timeout: 20_000 });
+  await expect(summary(page)).toContainText('Đã lưu: 50');
+  expect(app.db.listUploads()).toHaveLength(50);
+  expect(app.db.listUploads().every((row) => row.status === 'completed')).toBe(true);
+  expect(app.db.reservedBytes()).toBe(0);
+});
+
+test('AC-S2/UX1: empty, invalid/zero/oversize/51 selection atomicity, duplicate warning and 200-entry bound', async ({ page, app }) => {
+  const share = app.share();
+  app.db.updateShare(share.id, { max_file_bytes: 2048 });
+  const media = deferred();
+  await page.route(mediaPattern, async (route) => { await media.promise; await route.fulfill({ status: 200, body: '{}' }); });
+  try {
+    await enter(page, app, share);
+    await expect(overall(page)).toHaveAttribute('aria-valuemin', '0');
+    await expect(overall(page)).toHaveAttribute('aria-valuemax', '100');
+    await expect(overall(page)).toHaveAttribute('aria-valuenow', '0');
+    await expect(summary(page)).toContainText('— MB/s');
+    const picker = page.getByLabel('Chọn ảnh và video', { exact: true });
+    for (const invalid of [[file('zero.jpg', 0)], [file('too-big.jpg', 2049)], [{ name: 'blocked.zip', mimeType: 'application/zip', buffer: Buffer.from('x') }], Array.from({ length: 51 }, (_, i) => file(`invalid-${i}.jpg`, 1))]) {
+      await picker.setInputFiles(invalid);
+      await expect(page.getByRole('alert')).toContainText('Chọn tối đa 50');
+      await expect(page.locator('.file-row')).toHaveCount(0);
+      expect(app.db.listUploads()).toHaveLength(0);
+    }
+    for (let wave = 0; wave < 4; wave++) await picker.setInputFiles(Array.from({ length: 50 }, (_, i) => file(`duplicate-${i}.jpg`, 1)));
+    await expect(page.locator('.file-row')).toHaveCount(200);
+    await picker.setInputFiles(file('overflow.jpg', 1));
+    await expect(page.getByRole('alert')).toContainText('Tối đa 200');
+    await expect(page.locator('.file-row')).toHaveCount(200);
+    await expect(page.getByRole('button', { name: 'Xóa đợt đã kết thúc' })).toBeDisabled();
+    await expect(summary(page)).not.toContainText(/NaN|Infinity/u);
+  } finally { media.release(); }
+});
+
+test('AC-S1/SEC1: pause/resume/cancel retains one upload ID and cancellation stays unconfirmed', async ({ page, app }) => {
+  const media = deferred();
+  await page.route(mediaPattern, async (route) => { await media.promise; await route.fulfill({ status: 200, body: '{}' }).catch(() => {}); });
+  try {
+    await enter(page, app, app.share());
+    await page.getByLabel('Số luồng upload đồng thời').selectOption('1');
+    await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles([file('pause.jpg'), file('cancel.jpg')]);
+    await expect.poll(() => app.metadata.size).toBe(1);
+    await page.getByRole('button', { name: 'Tạm dừng pause.jpg', exact: true }).click();
+    await expect(page.locator('.file-row').filter({ hasText: 'pause.jpg' })).toContainText('Đã tạm dừng');
+    await expect.poll(() => app.metadata.size).toBe(2);
+    await page.getByRole('button', { name: 'Tiếp tục pause.jpg', exact: true }).click();
+    await page.getByRole('button', { name: 'Hủy cancel.jpg', exact: true }).click();
+    await expect.poll(() => app.db.listUploads().find((row) => row.file_name === 'cancel.jpg')?.status).toBe('cancel_requested');
+    await expect(page.getByRole('button', { name: 'Xóa đợt đã kết thúc' })).toBeDisabled();
+    const cancelled = app.db.listUploads().find((row) => row.file_name === 'cancel.jpg')!;
+    app.db.updateUpload(cancelled.id, 'cancel_requested', 'cancelled');
+    await page.getByRole('button', { name: 'Kiểm tra hủy cancel.jpg', exact: true }).click();
+    await expect(page.locator('.file-row').filter({ hasText: 'cancel.jpg' })).toContainText('Phiên Google đã cấp có thể vẫn còn hiệu lực');
+    media.release();
+    await expect(summary(page)).toContainText('Đã lưu: 1');
+    await expect(summary(page)).toContainText('Đã hủy: 1');
+    await expect(overall(page)).not.toHaveAttribute('aria-valuenow', '100');
+    expect(app.db.listUploads()).toHaveLength(2);
+  } finally { media.release(); }
+});
+
+test('AC-S1: lost final network response probes original session instead of reallocating/retransmitting', async ({ page, app }) => {
+  let puts = 0; let probes = 0;
+  await page.route(mediaPattern, async (route) => {
+    if (route.request().headers()['content-range']?.startsWith('bytes */')) { probes++; await route.fulfill({ status: 200, body: '{}' }); }
+    else { puts++; await route.abort('timedout'); }
+  });
+  await enter(page, app, app.share());
+  await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(file('lost-final.jpg'));
+  await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+  expect({ puts, probes, allocations: app.db.listUploads().length }).toEqual({ puts: 1, probes: 1, allocations: 1 });
+});
+
+test('AC-A4/UX1: 360px keyboard, light/dark, reduced motion/forced colors and scoped Drive permission failure', async ({ page, app }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce', forcedColors: 'active' });
+  const denied = app.share('Permission denied scope', 'forbidden-folder');
+  seed(app, denied, '<script>synthetic sender</script>', randomUUID());
+  await login(page, app);
+  await page.getByLabel('Giao diện', { exact: true }).selectOption('light');
+  await noOverflow(page);
+  await page.getByLabel('Giao diện', { exact: true }).selectOption('dark');
+  await noOverflow(page);
+  await expect(page.getByText(/Thư mục mặc định \(không phải mọi link\)/)).toBeVisible();
+  await expect(page.getByText(/Dung lượng đã dùng \/ còn lại: chưa biết/)).toBeVisible();
+  await page.getByLabel('Phạm vi link').selectOption(denied.id);
+  await page.getByRole('button', { name: 'Áp dụng bộ lọc' }).click();
+  // Initial cache read may be unknown; the next foreground poll reads the completed probe.
+  await expect(page.getByText(/Không có quyền thư mục/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('region', { name: 'Bảng người upload' })).toContainText('<script>synthetic sender</script>');
+  await expect(page.locator('.admin-insights script')).toHaveCount(0);
+  await noOverflow(page);
+  const sender = app.share('Mobile sender');
+  await enter(page, app, sender);
+  const concurrency = page.getByLabel('Số luồng upload đồng thời');
+  await concurrency.focus();
+  await concurrency.press('Home');
+  await concurrency.press('ArrowDown');
+  await concurrency.press('Enter');
+  await expect(concurrency).toBeFocused();
+  await expect(page.getByRole('status', { name: 'Trạng thái đợt tải' })).toHaveAttribute('aria-live', 'polite');
+  await expect(overall(page)).toHaveAttribute('aria-valuetext', /0%/u);
+  await noOverflow(page);
+});
+
+test('AC-UX1/A3: loading vs empty, refresh network failure retains totals, manual retry and expiry stop all polls', async ({ page, app }) => {
+  seed(app, app.share(), 'Synthetic sender', randomUUID());
+  await page.clock.install();
+  await page.clock.pauseAt(new Date());
+  const initial = deferred();
+  let fail = false; let requests = 0;
+  await page.route('**/api/admin/**', async (route) => {
+    if (/\/(analytics|uploads|uploaders|drive-status)(\?|$)/u.test(route.request().url())) requests++;
+    if (route.request().url().endsWith('/analytics')) { await initial.promise; if (fail) { await route.abort('connectionfailed'); return; } }
+    await route.continue();
+  });
+  try {
+    await login(page, app);
+    await expect(page.getByRole('status').filter({ hasText: 'Đang tải thống kê' })).toBeVisible();
+    initial.release();
+    await expect(stat(page, 'Tổng file')).toHaveText('1');
+    await expect(page.getByText('Không có upload đang xử lý.', { exact: true })).toBeVisible();
+    fail = true;
+    await page.clock.runFor(10_000);
+    await expect(page.getByText(/Dữ liệu cũ — chưa thể cập nhật/)).toBeVisible();
+    await expect(stat(page, 'Tổng file')).toHaveText('1');
+    fail = false;
+    await page.getByRole('button', { name: 'Thử lại thống kê', exact: true }).click();
+    await expect(page.getByText(/Dữ liệu cũ — chưa thể cập nhật/)).toHaveCount(0);
+    app.advance(8 * 60 * 60_000 + 1); // Expire the real server idle deadline without waiting eight hours.
+    await page.clock.runFor(2000);
+    await expect(page.getByRole('alert')).toContainText('Phiên Admin đã hết hạn');
+    const stoppedAt = requests;
+    await page.clock.runFor(60_000);
+    expect(requests).toBe(stoppedAt);
+    await expect(page.getByRole('link', { name: 'Đăng nhập lại', exact: true })).toHaveAttribute('href', '/admin');
+  } finally { initial.release(); }
+});
+
+test('AC-S1/S3 regression: long allocation rate deadline pauses rather than retrying after 60 seconds', async ({ page, app }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date());
+  let creates = 0;
+  await page.route('**/api/shares/*/uploads', async (route) => {
+    creates++;
+    await route.fulfill({ status: 429, headers: { 'Retry-After': '2400' }, contentType: 'application/json', body: JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Request rejected', retryable: true, requestId: randomUUID(), retryAfterMs: 2_400_000 } }) });
+  });
+  await enter(page, app, app.share());
+  await page.getByLabel('Chọn ảnh và video', { exact: true }).setInputFiles(file('rate-limited.jpg'));
+  await expect.poll(() => creates).toBe(1);
+  await expect.soft(page.locator('.file-row').filter({ hasText: 'rate-limited.jpg' })).toContainText('Đã tạm dừng', { timeout: 1000 });
+  await page.clock.runFor(60_001);
+  await expect.soft.poll(() => creates, { timeout: 1000 }).toBe(1);
+});
+
+test('AC-C1/SEC1: protected PIN share retains public flow and duplicate files remain distinct', async ({ page, app }) => {
+  const share = app.share();
+  app.db.updateShare(share.id, { passcode_hash: await hashPin('4321') });
+  await googleOK(page);
+  await enter(page, app, share, 'Tên Unicode — QA', '4321');
+  // A synthetic drop preserves equal lastModified, exercising the duplicate warning deterministically.
+  await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    for (let index = 0; index < 2; index++) transfer.items.add(new File(['same bytes'], 'duplicate.jpg', { type: 'image/jpeg', lastModified: 1 }));
+    document.querySelector('.dropzone')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+  await expect(page.getByText(/Có file trùng trong lần chọn này/)).toBeVisible();
+  await expect(overall(page)).toHaveAttribute('aria-valuenow', '100');
+  expect(app.db.listUploads()).toHaveLength(2);
+  expect(new Set(app.db.listUploads().map((row) => row.id)).size).toBe(2);
+});

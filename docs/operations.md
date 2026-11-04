@@ -25,7 +25,7 @@ Dùng `.env` riêng tư (quyền `0600`) hoặc runtime secret store. Không com
 | --- | --- |
 | `APP_ORIGIN` | Exact scheme/host/port; không path, query, userinfo, fragment hoặc trailing slash. Public bắt buộc HTTPS. HTTP chỉ cho `localhost`, `127.0.0.1`, `[::1]`. |
 | `PORT` | Mặc định `3000`; các ví dụ Docker/tunnel bên dưới giữ port này. |
-| `DATABASE_PATH` | File persistent, không `:memory:`. Local nên dùng absolute path; Docker bắt buộc `/app/data/uploader.sqlite` trên named volume. |
+| `DATABASE_PATH` | File persistent, không `:memory:`. Local nên dùng absolute path; Docker dùng `/app/data/uploader.sqlite` trên persistent named volume hoặc bind mount `./data` của Desktop. |
 | `DRIVE_FOLDER_ID` | Folder kiểm tra readiness, thuộc chủ OAuth và đã được cùng app cấp quyền `drive.file`. **Không ép mọi link dùng chung folder**; admin chọn đích cho từng link. Folder ID không phải permission. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Client riêng và token của chủ My Drive, theo Google setup. Không nhập token rclone hoặc đồng thời cấu hình Service Account. |
 | `ADMIN_PASSWORD` | Ít nhất 14 ký tự, duy nhất cho deployment. |
@@ -65,6 +65,8 @@ Bản build phục vụ frontend + API tại port 3000. Cho vận hành dài h�
 
 ## 4. Docker persistent host / Container
 
+**Docker Desktop:** repo đã có `docker-compose.yml` với service `gdrive-team-uploader`, bind mount `./data:/app/data`, `.env` chỉ đọc và Quick Tunnel tùy chọn trong cùng container. Xem [hướng dẫn GUI Start/Stop và Logs](docker-desktop.md). Các mục 4.1–4.2 dưới đây là **phương án host dài hạn dùng named volume và connector riêng**, không ghi đè Compose Desktop hoặc chạy hai phương án cùng lúc. Tắt `ENABLE_CLOUDFLARE_TUNNEL` khi dùng connector riêng.
+
 ### 4.1 Image và volume
 
 Dockerfile multi-stage dùng cùng Node/Debian ABI cho `better-sqlite3`, bỏ compiler/dev dependencies khỏi runtime; code root-owned, app chạy UID/GID `1000:1000`. Không cần secret khi build. `VOLUME` trong Dockerfile **không tự gắn lại dữ liệu đúng lần sau**: phải dùng named volume cố định. Không dùng anonymous volume hoặc writable container layer để lưu DB.
@@ -96,9 +98,9 @@ docker run -d \
 
 Named volume mới thừa hưởng ownership `/app/data` từ image; kiểm tra volume cũ/bind mount có quyền ghi UID/GID `1000:1000`, directory `0700`, DB/backup `0600`. Không sửa bằng `chmod 777`. Docker HEALTHCHECK đã có readiness probe. `unless-stopped` chỉ restart khi process thoát, không restart vì trạng thái unhealthy.
 
-### 4.2 Mẫu Docker Compose (operator tạo sau phê duyệt)
+### 4.2 Mẫu Docker Compose cho host dài hạn (thay thế Desktop)
 
-Lưu mẫu thành `docker-compose.yml` nếu chọn Compose. Volume external được tạo ở trên để tránh tạo nhầm volume theo project/release. Network bridge cần outbound DNS/HTTPS tới Google; **không** đặt `internal: true`. `cloudflared` trong hướng dẫn này chạy trên host, truy cập port chỉ publish loopback.
+Lưu mẫu thành `docker-compose.host.yml` nếu chọn phương án này; dùng `docker compose -f docker-compose.host.yml` thay cho `docker compose` trong mọi lệnh runbook của phương án host. Volume external được tạo ở trên để tránh tạo nhầm volume theo project/release. Network bridge cần outbound DNS/HTTPS tới Google; **không** đặt `internal: true`. `cloudflared` trong hướng dẫn này chạy trên host, truy cập port chỉ publish loopback.
 
 ```yaml
 services:
@@ -145,7 +147,7 @@ docker compose up -d --no-build
 docker compose ps
 ```
 
-Không in `docker compose config` đầy đủ hoặc `docker inspect` toàn bộ vào log/chat vì env có secret. Không xóa volume bằng `docker compose down -v`, `docker volume prune` hoặc `docker volume rm` trong quy trình update/rollback.
+Với mẫu host dùng `env_file` này, không in `docker compose config` đầy đủ hoặc `docker inspect` toàn bộ vào log/chat vì env có secret. Compose Desktop của repo chỉ bind mount `.env`, không nội suy secret vào config. Không xóa volume bằng `docker compose down -v`, `docker volume prune` hoặc `docker volume rm` trong quy trình update/rollback.
 
 ## 5. Cloudflare Tunnel HTTPS / Stable public ingress
 

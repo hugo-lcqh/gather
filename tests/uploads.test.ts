@@ -86,6 +86,114 @@ describe('admin shares and access', () => {
   });
 });
 
+describe('allocation ownership and rate limits', () => {
+  it('binds admission to the authenticated sender and hides capabilities from another same-share sender', async () => {
+    const key = randomUUID();
+    const first = await initiate(key);
+    const saved = db.getUpload(first.body.id)!;
+    expect(saved.sender_id).toBe(auth.authenticate(shareCookie.split('=')[1], 'share', shareId)?.senderId);
+    const other = await unlock();
+    shareCookie = other.cookie; csrf = other.csrf;
+    for (const data of [body, { ...body, sizeBytes: 101 }]) {
+      const replay = await initiate(key, data);
+      expect(replay.status).toBe(404);
+      expect(JSON.stringify(replay.body)).not.toContain(url);
+    }
+    const session = await request(app).post(`/api/uploads/${first.body.id}/session`).set('Origin', origin)
+      .set('Cookie', shareCookie).set('X-CSRF-Token', csrf).send({});
+    expect(session.status).toBe(404);
+    // The legacy metadata read remains share-scoped, but never includes capability.
+    expect((await request(app).get(`/api/uploads/${first.body.id}`).set('Cookie', shareCookie)).status).toBe(200);
+    expect(db.listUploads()).toHaveLength(1);
+    expect(drive.createResumableUploadSession).toHaveBeenCalledTimes(1);
+  });
+  it('returns retryable capacity 429 with a two-second deadline and allows replay at capacity', async () => {
+    const keys = Array.from({ length: 4 }, () => randomUUID());
+    const results = await Promise.all(keys.map((key) => initiate(key)));
+    expect(results.map((result) => result.status)).toEqual([201, 201, 201, 201]);
+    expect((await initiate(keys[0])).status).toBe(201);
+    const rejected = await initiate();
+    expect(rejected.status).toBe(429);
+    expect(rejected.headers['retry-after']).toBe('2');
+    expect(rejected.body.error).toMatchObject({ code: 'CAPACITY_EXCEEDED', retryable: true, retryAfterMs: 2000 });
+    expect(db.reservedBytes()).toBe(400);
+  });
+  it('accepts a batch of fifty and counts committed allocations only, not replay or rejected requests', async () => {
+    const key = randomUUID();
+    const initial = await initiate(key);
+    for (let i = 0; i < 50; i++) expect((await initiate(key)).status).toBe(201);
+    // Rollback after insertion must not consume hourly quota.
+    const create = vi.spyOn(db, 'createUpload');
+    const originalCreate = db.createUpload.bind(db);
+    create.mockImplementationOnce((...args) => { originalCreate(...args); throw new Error('rollback'); });
+    expect((await initiate()).status).toBe(503);
+    create.mockRestore();
+    db.updateUpload(initial.body.id, 'ready', 'failed');
+    for (let i = 1; i < 200; i++) {
+      const result = await initiate();
+      expect(result.status).toBe(201);
+      db.updateUpload(result.body.id, 'ready', 'failed');
+    }
+    now = new Date(now.getTime() + 12_345);
+    const rejected = await initiate();
+    expect(rejected.status).toBe(429);
+    expect(rejected.headers['retry-after']).toBe('3588');
+    expect(rejected.body.error).toMatchObject({ code: 'RATE_LIMITED', retryable: true, retryAfterMs: 3_587_655 });
+    expect(db.listUploads(undefined, 1000)).toHaveLength(200);
+    // A terminal replay still reaches lifecycle validation, rather than spending allocation quota.
+    expect((await initiate(key)).status).toBe(409);
+    expect(db.reservedBytes()).toBe(0);
+    now = new Date('2026-01-01T01:00:00.000Z');
+    expect((await initiate()).status).toBe(201);
+  });
+  it('admits fifty files in four-file waves without the legacy twenty-request share limit', async () => {
+    let completed = 0;
+    for (let start = 0; start < 50; start += 4) {
+      const results = await Promise.all(Array.from({ length: Math.min(4, 50 - start) }, () => initiate()));
+      for (const result of results) {
+        expect(result.status).toBe(201);
+        const verified = await request(app).post(`/api/uploads/${result.body.id}/complete`).set('Origin', origin)
+          .set('Cookie', shareCookie).set('X-CSRF-Token', csrf).send({});
+        expect(verified.body.state).toBe('completed');
+        completed++;
+      }
+    }
+    expect(completed).toBe(50);
+    expect(db.reservedBytes()).toBe(0);
+    expect(drive.createResumableUploadSession).toHaveBeenCalledTimes(50);
+  });
+  it('limits replay floods to 300 requests per sender per minute without overwriting the remaining window', async () => {
+    const key = randomUUID();
+    const created = await initiate(key);
+    for (let i = 1; i < 300; i++) expect((await initiate(key)).status).toBe(201);
+    now = new Date(now.getTime() + 1234);
+    const limited = await initiate(key);
+    expect(limited.status).toBe(429);
+    expect(limited.headers['retry-after']).toBe('59');
+    expect(limited.body.error).toMatchObject({ code: 'RATE_LIMITED', retryable: true, retryAfterMs: 58_766 });
+    now = new Date('2026-01-01T00:01:00.000Z');
+    expect((await initiate(key)).body.id).toBe(created.body.id);
+    expect(db.listUploads()).toHaveLength(1);
+  });
+  it('limits the share to 1000 committed allocations across senders without spending another sender token on rejection', async () => {
+    for (let sender = 0; sender < 5; sender++) {
+      const senderId = randomUUID();
+      for (let i = 0; i < 200; i++) {
+        const result = await service.initiate('photos', body, randomUUID(), senderId);
+        db.updateUpload(result.id, 'ready', 'failed');
+      }
+    }
+    const rejected = await initiate();
+    expect(rejected.status).toBe(429);
+    expect(rejected.headers['retry-after']).toBe('3600');
+    expect(rejected.body.error).toMatchObject({ code: 'RATE_LIMITED', retryable: true, retryAfterMs: 3_600_000 });
+    expect(db.listUploads(undefined, 1000)).toHaveLength(1000);
+    expect(db.reservedBytes()).toBe(0);
+    now = new Date('2026-01-01T01:00:00.000Z');
+    expect((await initiate()).status).toBe(201);
+  });
+});
+
 describe('direct upload lifecycle', () => {
   it('allocates once, persists ID before initiation and encrypts capability bound to upload', async () => {
     drive.createResumableUploadSession = vi.fn(async (metadata) => {

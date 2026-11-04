@@ -6,7 +6,11 @@ import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/app.js';
-import { AuthService } from '../server/auth.js';
+import { randomUUID } from 'node:crypto';
+import { AuthService, SHARE_COOKIE } from '../server/auth.js';
+import { DashboardStore } from '../server/dashboard-store.js';
+import { DriveStatusCache } from '../server/drive-status.js';
+import { UploadTelemetryStore } from '../server/upload-telemetry.js';
 import { UploaderDatabase } from '../server/db.js';
 import { configuredPort, startServer } from '../server/main.js';
 import { SessionCipher } from '../server/upload-store.js';
@@ -18,14 +22,16 @@ let db: UploaderDatabase;
 let staticDir: string;
 let app: ReturnType<typeof createApp>;
 let ready: boolean;
+let auth: AuthService;
+let uploads: UploadService;
 
 beforeEach(() => {
   db = new UploaderDatabase();
   staticDir = mkdtempSync(join(tmpdir(), 'uploader-app-'));
   writeFileSync(join(staticDir, 'index.html'), '<!doctype html><div id="root">SPA fixture</div>');
   writeFileSync(join(staticDir, 'entry.js'), 'console.log("fixture");');
-  const auth = new AuthService({ shares: db, adminPassword: password, sessionPepper: 'p'.repeat(32) });
-  const uploads = new UploadService({ db, cipher: new SessionCipher(new Map([[1, Buffer.alloc(32, 1)]]), 1),
+  auth = new AuthService({ shares: db, adminPassword: password, sessionPepper: 'p'.repeat(32) });
+  uploads = new UploadService({ db, cipher: new SessionCipher(new Map([[1, Buffer.alloc(32, 1)]]), 1),
     instanceId: 'test-instance', drive: { checkFolderAccess: vi.fn(), generateFileId: vi.fn(), createResumableUploadSession: vi.fn(), verifyFile: vi.fn() } });
   ready = true;
   app = createApp({ appOrigin: origin, auth, uploads, staticDir, isReady: () => ready });
@@ -67,6 +73,64 @@ describe('same-origin composition', () => {
     await request(app).post('/api/auth/logout').set('Origin', origin).set('Cookie', cookie)
       .set('X-CSRF-Token', response.body.csrfToken).send({}).expect(204);
     await request(app).get('/api/auth/session').set('Cookie', cookie).expect(401);
+  });
+
+  it.each([false, true])('shares telemetry with all dashboard routes (explicit injection: %s)', async (injected) => {
+    const share = db.createShare({ title: 'V2 share', folder_id: 'private-folder', slug: 'v2-share' });
+    const sender = (await auth.unlockShare(share.slug, ''))!;
+    const upload = db.createUpload({ share_id: share.id, sender_id: sender.senderId!, idempotency_key: randomUUID(),
+      uploader_name: 'Sender', file_name: 'photo.png', mime_type: 'image/png', file_size: 100 });
+    if (injected) {
+      const telemetry = new UploadTelemetryStore();
+      app = createApp({ appOrigin: origin, auth, uploads, staticDir, telemetry, dashboard: new DashboardStore(db, { telemetry }) });
+    }
+    const path = `/api/uploads/${upload.id}/progress`;
+    const sample = { sequence: 0, observedBytes: 50, phase: 'uploading' };
+    const cookie = `${SHARE_COOKIE}=${sender.token}`;
+    await request(app).post(path).set('Origin', origin).send(sample).expect(401);
+    await request(app).post(path).set('Origin', origin).set('Cookie', cookie).send(sample).expect(403);
+    await request(app).post(path).set('Origin', 'https://attacker.example').set('Cookie', cookie)
+      .set('X-CSRF-Token', sender.csrfToken).send(sample).expect(403);
+    const progress = await request(app).post(path).set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', sender.csrfToken).send(sample).expect(200);
+    expect(progress.body).toEqual({ accepted: true, receivedAt: expect.any(String) });
+    expect(progress.headers['cache-control']).toBe('no-store');
+    const admin = await login();
+    const adminCookie = admin.headers['set-cookie'][0].split(';')[0];
+    for (const route of ['analytics', 'uploaders', 'uploads', 'drive-status']) {
+      await request(app).get(`/api/admin/${route}`).expect(401);
+      await request(app).get(`/api/admin/${route}`).set('Cookie', cookie).expect(401);
+      const response = await request(app).get(`/api/admin/${route}`).set('Cookie', adminCookie).expect(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      if (route === 'uploads') expect(response.body.uploads[0].observed).toMatchObject({ bytes: 50, phase: 'uploading', freshness: 'live' });
+      if (route === 'analytics') expect(response.body.current.active).toBe(1);
+      if (route === 'uploaders') expect(response.body.uploaders[0].uploaderKey).toBe(`session:${sender.senderId}`);
+      if (route === 'drive-status') expect(response.body).toMatchObject({ state: 'unknown', stale: true });
+    }
+    expect(db.getUpload(upload.id)).toEqual(upload);
+  });
+
+  it('uses the injected scoped Drive cache without duplicating folder probes', async () => {
+    const share = db.createShare({ title: 'Scoped share', folder_id: 'share-folder', slug: 'scoped-share' });
+    const checkFolderAccess = vi.fn(async () => undefined);
+    const status = new DriveStatusCache({ drive: { checkFolderAccess }, defaultFolderId: 'default-folder', shares: db });
+    try {
+      await status.refresh([share.id]);
+      app = createApp({ appOrigin: origin, auth, uploads, staticDir, driveStatus: status });
+      const admin = await login();
+      const cookie = admin.headers['set-cookie'][0].split(';')[0];
+      const defaultStatus = await request(app).get('/api/admin/drive-status').set('Cookie', cookie).expect(200);
+      expect(defaultStatus.body).toMatchObject({ scope: 'default', shareId: null, state: 'connected', stale: false });
+      const scopedStatus = await request(app).get(`/api/admin/drive-status?shareId=${share.id}`).set('Cookie', cookie).expect(200);
+      expect(scopedStatus.body).toMatchObject({ scope: 'share', shareId: share.id, state: 'connected', stale: false });
+      expect(checkFolderAccess.mock.calls).toEqual([['default-folder'], ['share-folder']]);
+      expect(JSON.stringify(scopedStatus.body)).not.toContain('share-folder');
+    } finally { await status.close(); }
+  });
+
+  it('loads schema v2 before the app can serve requests', () => {
+    expect(db.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
+    expect(db.connection.prepare('PRAGMA table_info(uploads)').all()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'sender_id' })]));
   });
 
   it('mounts public share metadata without exposing folder details', async () => {
@@ -142,6 +206,21 @@ describe('runtime lifecycle', () => {
     expect(configuredPort(undefined)).toBe(3000);
     expect(configuredPort('8080')).toBe(8080);
     for (const value of ['', '0', '65536', '-1', '3.5', '3000junk']) expect(() => configuredPort(value)).toThrow('Invalid PORT');
+  });
+
+  it('awaits asynchronous resource cleanup during shutdown', async () => {
+    let finish!: () => void;
+    const close = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const runtime = await startServer({ app, port: 0, host: '127.0.0.1', runMaintenance: async () => {}, close });
+    try {
+      let stopped = false;
+      const shutdown = runtime.shutdown().then(() => { stopped = true; });
+      await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+      expect(stopped).toBe(false);
+      finish();
+      await shutdown;
+      expect(stopped).toBe(true);
+    } finally { finish?.(); await runtime.shutdown(); }
   });
 
   it('schedules single-flight reconciliation and drains it before closing resources', async () => {

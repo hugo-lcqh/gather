@@ -251,7 +251,7 @@ describe('persistent setup recovery (real SQLite and cipher, fake Drive)', () =>
     const restored = database(snapshot);
     expect(restored.connection.pragma('integrity_check')).toEqual([{ integrity_check: 'ok' }]);
     expect(restored.connection.pragma('foreign_key_check')).toEqual([]);
-    expect(restored.connection.prepare('SELECT version FROM schema_migrations').all()).toEqual([{ version: 1 }]);
+    expect(restored.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }]);
     expect(restored.getShare(fixture.share.id)).toEqual(fixture.share);
     expect(restored.getUpload(fixture.id)).toEqual(saved);
     expect(restored.reservedBytes()).toBe(upload.sizeBytes);

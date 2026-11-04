@@ -47,16 +47,76 @@ describe('same-tab upload queue', () => {
     verification.resolve(completed); await flush();
     expect(machine.getSnapshot()[0]).toMatchObject({ state: 'succeeded', percent: 100 });
   });
-  it('bounds concurrency to two while partial failure leaves other files independent', async () => {
+  it('defaults to three pipelines while partial failure leaves other files independent', async () => {
     const chunks: ReturnType<typeof deferred<DriveResult>>[] = [];
     const { machine } = fixture({}, { putChunk: () => { const chunk = deferred<DriveResult>(); chunks.push(chunk); return chunk.promise; } });
-    machine.enqueue([makeFile(), makeFile(), makeFile()]); await flush();
-    expect(chunks).toHaveLength(2);
-    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['uploading', 'uploading', 'queued']);
-    chunks[0].reject(new ApiError('DRIVE_QUOTA_EXCEEDED', 403, false)); await flush();
+    machine.enqueue([makeFile(), makeFile(), makeFile(), makeFile()]); await flush();
+    expect(machine.getConcurrency()).toBe(3);
     expect(chunks).toHaveLength(3);
-    chunks[1].resolve({ complete: true, offset: 10 }); chunks[2].resolve({ complete: true, offset: 10 }); await flush();
-    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['failed', 'succeeded', 'succeeded']);
+    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['uploading', 'uploading', 'uploading', 'queued']);
+    chunks[0].reject(new ApiError('DRIVE_QUOTA_EXCEEDED', 403, false)); await flush();
+    expect(chunks).toHaveLength(4);
+    for (const chunk of chunks.slice(1)) chunk.resolve({ complete: true, offset: 10 });
+    await flush();
+    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['failed', 'succeeded', 'succeeded', 'succeeded']);
+  });
+  it.each([1, 2, 3, 4])('bounds parallel pipelines at concurrency %i', async (concurrency) => {
+    const { machine, transport } = fixture({}, { putChunk: vi.fn(() => new Promise<DriveResult>(() => {})) });
+    machine.setConcurrency(concurrency);
+    machine.enqueue(Array.from({ length: 5 }, () => makeFile())); await flush();
+    expect(transport.putChunk).toHaveBeenCalledTimes(concurrency);
+    expect(machine.getSnapshot().filter((item) => item.state === 'queued')).toHaveLength(5 - concurrency);
+    machine.dispose();
+  });
+  it('changes concurrency without aborting existing requests or starting duplicate workers', async () => {
+    const requests: ChunkRequest[] = [];
+    const chunks: ReturnType<typeof deferred<DriveResult>>[] = [];
+    const { machine } = fixture({}, { putChunk: (request) => {
+      requests.push(request); const chunk = deferred<DriveResult>(); chunks.push(chunk); return chunk.promise;
+    } });
+    machine.enqueue(Array.from({ length: 6 }, () => makeFile())); await flush();
+    machine.setConcurrency(1);
+    expect(requests.every((request) => !request.signal?.aborted)).toBe(true);
+    chunks[0].resolve({ complete: true, offset: 10 }); await flush();
+    chunks[1].resolve({ complete: true, offset: 10 }); await flush();
+    expect(chunks).toHaveLength(3);
+    chunks[2].resolve({ complete: true, offset: 10 }); await flush();
+    expect(chunks).toHaveLength(4);
+    machine.setConcurrency(4); await flush();
+    expect(chunks).toHaveLength(6);
+    for (const chunk of chunks.slice(3)) chunk.resolve({ complete: true, offset: 10 });
+    await flush();
+    expect(machine.getSnapshot().every((item) => item.state === 'succeeded')).toBe(true);
+  });
+  it('keeps slots occupied through preparation, backoff and verification', async () => {
+    const creation = deferred<UploadSessionResponse>();
+    const verification = deferred<UploadDto>();
+    const backoff = deferred<void>();
+    const { api, transport } = fixture({ create: vi.fn(() => creation.promise), complete: () => verification.promise }, {
+      putChunk: vi.fn<DriveTransport['putChunk']>().mockRejectedValueOnce(new DriveTransportError('NETWORK', 0, true))
+        .mockResolvedValue({ offset: 10, complete: true }),
+    });
+    const machine = new UploadMachine({ api, transport, concurrency: 1, wait: () => backoff.promise });
+    machine.enqueue([makeFile(), makeFile()]); await flush();
+    expect(api.create).toHaveBeenCalledOnce();
+    creation.resolve(session); await flush();
+    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['retrying', 'queued']);
+    backoff.resolve(); await flush();
+    expect(machine.getSnapshot().map((item) => item.state)).toEqual(['verifying', 'queued']);
+    verification.resolve(completed); await flush();
+    expect(api.create).toHaveBeenCalledTimes(2);
+  });
+  it('does not reenter the scheduler when a subscriber changes concurrency', async () => {
+    const { machine, transport } = fixture();
+    let changed = false;
+    machine.subscribe(() => {
+      if (!changed && machine.getSnapshot().some((item) => item.state === 'preparing')) {
+        changed = true; machine.setConcurrency(1);
+      }
+    });
+    machine.enqueue([makeFile(), makeFile()]); await flush();
+    expect(transport.putChunk).toHaveBeenCalledTimes(2);
+    expect(machine.getSnapshot().every((item) => item.state === 'succeeded')).toBe(true);
   });
   it('retries uncertain chunks by querying the acknowledged offset, not optimistic progress', async () => {
     const offsets: number[] = [];
@@ -70,6 +130,7 @@ describe('same-tab upload queue', () => {
     });
     machine.enqueue([makeFile()]); await flush();
     expect(offsets).toEqual([0, 4]); expect(transport.query).toHaveBeenCalledOnce();
+    expect(machine.getSnapshot()[0].goodputBytes).toBe(6);
     expect(wait).toHaveBeenCalledWith(500, expect.any(AbortSignal));
     expect(machine.getSnapshot()[0].state).toBe('succeeded');
   });
@@ -177,11 +238,98 @@ describe('same-tab upload queue', () => {
     expect(() => machine.enqueue(Array.from({ length: 51 }, () => makeFile()))).toThrow();
     expect(() => machine.enqueue([new File(['x'], 'x.txt', { type: 'text/plain' })])).toThrow();
     expect(machine.getSnapshot()).toEqual([]); expect(api.create).not.toHaveBeenCalled();
-    expect(() => new UploadMachine({ api, concurrency: 3 })).toThrow('Invalid queue limits');
+    for (const concurrency of [0, 5, 1.5, NaN, Infinity]) {
+      expect(() => new UploadMachine({ api, concurrency })).toThrow('Invalid queue limits');
+      expect(() => machine.setConcurrency(concurrency)).toThrow('Invalid queue limits');
+    }
+    for (const concurrency of [1, 2, 3, 4]) expect(new UploadMachine({ api, concurrency }).getConcurrency()).toBe(concurrency);
+  });
+  it('caps retained entries at 200 atomically and clears references only after the batch settles', async () => {
+    const { machine } = fixture();
+    for (let i = 0; i < 4; i++) machine.enqueue(Array.from({ length: 50 }, () => makeFile()));
+    expect(machine.getSnapshot()).toHaveLength(200);
+    expect(() => machine.enqueue([makeFile(), makeFile()])).toThrow();
+    expect(machine.getSnapshot()).toHaveLength(200);
+    expect(machine.clearTerminal()).toBe(false);
+    for (let i = 0; i < 30; i++) await flush();
+    expect(machine.getSnapshot().every((item) => item.state === 'succeeded')).toBe(true);
+    expect(machine.clearTerminal()).toBe(true);
+    expect(machine.getSnapshot()).toEqual([]);
+    expect(machine.enqueue([makeFile()])).toHaveLength(1);
+    await flush();
+  });
+  it('cannot clear a pending cancellation, but can clear after backend confirmation', async () => {
+    const { machine, api } = fixture({ cancel: vi.fn<UploadApi['cancel']>().mockResolvedValueOnce({ id: session.id, state: 'cancel_requested', upstreamRevoked: false }) }, {
+      putChunk: (request) => new Promise((_resolve, reject) => request.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
+    });
+    const [id] = machine.enqueue([makeFile()]); await flush();
+    await machine.cancel(id);
+    expect(machine.clearTerminal()).toBe(false);
+    vi.mocked(api.cancel).mockResolvedValue({ id: session.id, state: 'cancelled', upstreamRevoked: false });
+    await machine.cancel(id);
+    expect(machine.clearTerminal()).toBe(true);
+  });
+  it('excludes probe adjustments and retransmitted bytes from goodput counters', async () => {
+    const offsets: number[] = [];
+    const { machine } = fixture({}, {
+      query: async () => ({ complete: false, offset: 2 }),
+      putChunk: async ({ offset }) => {
+        offsets.push(offset);
+        if (offsets.length === 1) return { complete: false, offset: 6 };
+        if (offsets.length === 2) throw new DriveTransportError('NETWORK', 0, true);
+        return { complete: true, offset: 10 };
+      },
+    });
+    machine.enqueue([makeFile()]); await flush();
+    expect(offsets).toEqual([0, 6, 2]);
+    expect(machine.getSnapshot()[0]).toMatchObject({ confirmedBytes: 10, goodputBytes: 10 });
+  });
+  it.each([2_400_000, 3_600_000])('pauses HTTP 429 until the %i ms deadline without spending retries or blocking other active files', async (delay) => {
+    vi.useFakeTimers();
+    const create = vi.fn<UploadApi['create']>()
+      .mockRejectedValueOnce(new ApiError('RATE_LIMITED', 429, true, delay))
+      .mockResolvedValue(session);
+    const { api, transport } = fixture({ create });
+    const machine = new UploadMachine({ api, transport, maxRetries: 0 });
+    const deadline = Date.now() + delay;
+    const [id] = machine.enqueue([makeFile(), makeFile()]); await flush();
+    expect(machine.getSnapshot()[0]).toMatchObject({ state: 'paused', retryAt: deadline, attempts: 0 });
+    expect(machine.getSnapshot()[1].state).toBe('succeeded');
+    machine.resume(id); await flush();
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(create).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(delay - 60_002);
+    expect(create).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); await flush();
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(create.mock.calls[2][1]).toBe(create.mock.calls[0][1]);
+    expect(machine.getSnapshot()[0]).toMatchObject({ state: 'succeeded', retryAt: undefined, attempts: 0 });
+    machine.dispose();
+  });
+  it.each(['cancel', 'dispose'] as const)('%s aborts a long rate-limit pause timer', async (action) => {
+    vi.useFakeTimers();
+    const create = vi.fn<UploadApi['create']>()
+      .mockRejectedValueOnce(new ApiError('RATE_LIMITED', 429, true, 2_400_000))
+      .mockResolvedValue(session);
+    const { api, transport } = fixture({ create });
+    const machine = new UploadMachine({ api, transport });
+    const [id] = machine.enqueue([makeFile()]); await flush();
+    expect(vi.getTimerCount()).toBe(1);
+    if (action === 'cancel') await machine.cancel(id);
+    else machine.dispose();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const calls = create.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(create).toHaveBeenCalledTimes(calls);
+    expect(transport.putChunk).not.toHaveBeenCalled();
   });
   it('uses bounded full-jitter backoff respecting server minimums', () => {
     expect(retryDelay(0, () => 0)).toBe(0); expect(retryDelay(1, () => 0.5)).toBe(1000);
     expect(retryDelay(20, () => 1)).toBe(60_000); expect(retryDelay(0, () => 0, 8000)).toBe(8000);
+    expect(retryDelay(0, () => 0, 2_400_000)).toBe(2_400_000);
+    expect(retryDelay(0, () => 0, 3_600_000)).toBe(3_600_000);
+    expect(retryDelay(0, () => 0, 7_200_000)).toBe(3_600_000);
   });
   it('disposal aborts pending retry timers and prevents queued work from starting', async () => {
     vi.useFakeTimers();

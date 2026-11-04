@@ -75,10 +75,10 @@ describe('direct Drive XHR contract (not a live CORS test)', () => {
     const promise = transport.putChunk({ url, file, total: file.size, offset: 0, chunkSize: CHUNK_ALIGNMENT }); xhr.respond(200);
     await expect(promise).rejects.toMatchObject({ code: 'PROTOCOL' });
   });
-  it.each([408, 429, 500, 503])('classifies HTTP %i as transient with bounded Retry-After', async (status) => {
+  it.each([408, 429, 500, 503])('classifies HTTP %i as transient with the full Retry-After', async (status) => {
     const { xhr, transport } = setup();
     const promise = transport.query({ url, total: 10 }); xhr.responseHeaders['Retry-After'] = '120'; xhr.respond(status);
-    await expect(promise).rejects.toMatchObject({ retryable: true, retryAfterMs: 60_000 });
+    await expect(promise).rejects.toMatchObject({ retryable: true, retryAfterMs: 120_000 });
   });
   it.each([401, 403, 404, 410])('requires backend reconciliation for HTTP %i', async (status) => {
     const { xhr, transport } = setup();
