@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Gather — Gửi file</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:'Bricolage Grotesque',system-ui,sans-serif;background:#EFEEE8;color:#111412;line-height:1.55}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:22px 0}
+.logo{font-weight:800;font-size:28px;letter-spacing:-0.04em;display:flex;align-items:center;gap:9px;line-height:1}
+.logo i{width:13px;height:13px;border-radius:50%;background:#C9EE4B;border:2px solid #111412;display:inline-block}
+.eyebrow{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#4A524C}
+.seg{display:inline-flex;border:1.5px solid #111412;border-radius:999px;padding:3px;background:#FBFAF6}
+.seg span{padding:6px 14px;border-radius:999px;font-size:13px;font-weight:500;color:#4A524C}
+.seg span.on{background:#111412;color:#EFEEE8}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 22px;border-radius:999px;border:1.5px solid #111412;background:#111412;color:#EFEEE8;font:600 15px 'Bricolage Grotesque',sans-serif;cursor:pointer}
+.btn.lime{background:#C9EE4B;color:#111412}
+.btn.ghost{background:transparent;color:#111412}
+.btn[disabled]{opacity:.55;cursor:not-allowed}
+.ib{width:44px;height:44px;border-radius:50%;border:1.5px solid #111412;background:#FBFAF6;color:#111412;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600;background:#E2E1D9;color:#2B302C}
+.chip.ok{background:#DCEFB0;color:#1F3A0A}
+.chip.bad{background:#F6D5CC;color:#7A2414}
+.chip.run{background:#111412;color:#C9EE4B}
+.card{background:#FBFAF6;border:1.5px solid #111412;border-radius:28px;padding:32px}
+.dark{background:#111412;color:#EFEEE8;border-radius:28px;padding:32px}
+.track{height:12px;border-radius:999px;background:#2E352F;overflow:hidden}
+.track>div{height:100%;background:#C9EE4B;border-radius:999px}
+.ltrack{height:8px;border-radius:999px;background:#DAD9D0;overflow:hidden}
+.ltrack>div{height:100%;background:#111412;border-radius:999px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:16px 0;border-top:1.5px solid #D5D4CB}
+.row:first-child{border-top:0}
+.thumb{width:64px;height:64px;border-radius:14px;flex:none;border:1.5px solid #111412;display:flex;align-items:center;justify-content:center;color:#fff}
+.metric{flex:1 1 200px;min-width:0;border-top:1px solid #3B443D;padding-top:14px}
+.metric .k{font-size:13px;color:#A9B3AB}
+.metric .v{font-family:'JetBrains Mono',monospace;font-size:26px;font-weight:500;margin-top:4px;letter-spacing:-0.02em}
+.stat{font-family:'JetBrains Mono',monospace;font-size:13px;color:#C9D1CA}
+</style>
+<div class="wrap">
+  <header class="hdr">
+    <div class="logo">gather <span class="eyebrow" style="font-weight:400;margin-left:6px">Team Drive</span></div>
+    <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+      <span class="chip" style="background:#FBFAF6;border:1.5px solid #111412">Hậu trường buổi chụp</span>
+      <div class="seg" role="group" aria-label="Giao diện"><span>Tự động</span><span class="on">Sáng</span><span>Tối</span></div>
+    </div>
+  </header>
+
+  <main style="padding:32px 0 72px;display:flex;flex-direction:column;gap:32px">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="eyebrow">02 / Gửi file</div>
+      <h1 style="margin:0;font-weight:800;font-size:clamp(40px,5.5vw,68px);letter-spacing:-0.045em;line-height:1">Xin chào, Minh Anh.</h1>
+    </div>
+
+    <section aria-label="Thả file" style="border:2px dashed #111412;border-radius:28px;background:#FBFAF6;padding:40px 24px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:16px">
+      <div style="width:64px;height:64px;border-radius:50%;background:#C9EE4B;border:1.5px solid #111412;display:flex;align-items:center;justify-content:center">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#111412" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+      </div>
+      <h2 style="margin:0;font-size:32px;font-weight:800;letter-spacing:-0.03em">Thả file vào đây</h2>
+      <p style="margin:0;color:#2B302C;font-size:17px">Ảnh đẹp, video dài — cứ gửi nguyên bản.</p>
+      <button class="btn" type="button">Chọn ảnh &amp; video</button>
+      <span class="mono" style="font-size:12px;color:#4A524C">Tối đa 50 file / lần · 10 GB / file</span>
+    </section>
+
+    <section class="dark" aria-label="Tiến độ tổng thể" style="display:flex;flex-direction:column;gap:24px">
+      <div style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px">
+        <div>
+          <div class="eyebrow" style="color:#A9B3AB">Tiến độ tổng thể</div>
+          <div class="mono" style="font-size:clamp(56px,8vw,96px);font-weight:500;letter-spacing:-0.05em;line-height:1;margin-top:6px">63<span style="font-size:.45em;color:#C9EE4B">%</span></div>
+        </div>
+        <span class="chip run"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="#C9EE4B"/></svg> Đang xử lý</span>
+      </div>
+      <div class="track" role="progressbar" aria-valuenow="63" aria-valuemin="0" aria-valuemax="100" aria-label="Tiến độ tổng thể"><div style="width:63%"></div></div>
+      <dl style="display:flex;flex-wrap:wrap;gap:24px;margin:0">
+        <div class="metric"><dt class="k">Đã truyền / tổng dung lượng</dt><dd class="v" style="margin-left:0">2,41 / 3,82 GB</dd></div>
+        <div class="metric"><dt class="k">Đã xác minh trên Drive</dt><dd class="v" style="margin-left:0">1,96 GB</dd></div>
+        <div class="metric"><dt class="k">Tốc độ dữ liệu xác nhận</dt><dd class="v" style="margin-left:0">18,4 MB/s</dd></div>
+        <div class="metric"><dt class="k">Thời gian còn lại (ETA)</dt><dd class="v" style="margin-left:0">1 phút 17 giây</dd></div>
+      </dl>
+      <div style="display:flex;flex-wrap:wrap;gap:8px 22px" class="stat">
+        <span>Đã lưu: <b>1</b></span><span>Đang tải: <b>2</b></span><span>Lỗi: <b>1</b></span><span>Đang chờ: <b>1</b></span><span>Tạm dừng: <b>1</b></span><span>Đã hủy: <b>0</b></span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:space-between;border-top:1px solid #3B443D;padding-top:20px">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <span style="font-size:14px;font-weight:600" id="cc">Số luồng upload đồng thời</span>
+          <div role="group" aria-labelledby="cc" style="display:inline-flex;border:1.5px solid #EFEEE8;border-radius:999px;padding:3px">
+            <span style="padding:7px 14px;border-radius:999px;font-size:13px;color:#A9B3AB">1 luồng</span>
+            <span style="padding:7px 14px;border-radius:999px;font-size:13px;color:#A9B3AB">2 luồng</span>
+            <span style="padding:7px 14px;border-radius:999px;font-size:13px;background:#C9EE4B;color:#111412;font-weight:600">3 luồng</span>
+            <span style="padding:7px 14px;border-radius:999px;font-size:13px;color:#A9B3AB">4 luồng</span>
+          </div>
+        </div>
+        <button class="btn ghost" type="button" disabled style="color:#EFEEE8;border-color:#EFEEE8">Xóa đợt đã kết thúc</button>
+      </div>
+      <p style="margin:0;font-size:13px;color:#A9B3AB">Tốc độ và ETA là ước tính, không phải cam kết. Giảm số luồng không dừng file đang chạy.</p>
+    </section>
+
+    <section class="card" aria-label="File của bạn">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">
+        <h2 style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.03em">File của bạn</h2>
+        <span class="mono" style="font-size:13px;color:#4A524C">6 file</span>
+      </div>
+      <ul style="list-style:none;margin:0;padding:0">
+        <li class="row">
+          <div class="thumb" style="background:linear-gradient(160deg,#F4A261,#E76F51)"></div>
+          <div style="flex:1 1 260px;min-width:0"><div style="font-weight:600;overflow-wrap:anywhere">IMG_4821.HEIC</div><div class="mono" style="font-size:12px;color:#4A524C">4,2 MiB</div></div>
+          <span class="chip ok"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Đã lưu vào Drive</span>
+          <span class="ib" style="border-color:transparent;background:transparent" role="img" aria-label="Hoàn tất: IMG_4821.HEIC"></span>
+        </li>
+        <li class="row">
+          <div class="thumb" style="background:linear-gradient(160deg,#3D5A80,#98C1D9)"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></div>
+          <div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;justify-content:space-between;gap:12px"><span style="font-weight:600;overflow-wrap:anywhere">Hau-truong-final.mov</span><span class="mono" style="font-size:13px">72%</span></div>
+            <div class="ltrack"><div style="width:72%"></div></div>
+            <div class="mono" style="font-size:12px;color:#4A524C">1,3 / 1,8 GiB · Đang tải lên</div>
+          </div>
+          <button class="ib" type="button" aria-label="Tạm dừng Hau-truong-final.mov"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg></button>
+          <button class="ib" type="button" aria-label="Hủy Hau-truong-final.mov"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </li>
+        <li class="row">
+          <div class="thumb" style="background:linear-gradient(160deg,#6A994E,#C9EE4B)"><svg width="22" height="22" viewBox="0 0 24 24" fill="#111412" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></div>
+          <div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;justify-content:space-between;gap:12px"><span style="font-weight:600;overflow-wrap:anywhere">Gioi-thieu-san-pham.mp4</span><span class="mono" style="font-size:13px">41%</span></div>
+            <div class="ltrack"><div style="width:41%"></div></div>
+            <div class="mono" style="font-size:12px;color:#4A524C">385 / 940 MiB · Đang tải lên</div>
+          </div>
+          <button class="ib" type="button" aria-label="Tạm dừng Gioi-thieu-san-pham.mp4"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg></button>
+          <button class="ib" type="button" aria-label="Hủy Gioi-thieu-san-pham.mp4"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </li>
+        <li class="row">
+          <div class="thumb" style="background:linear-gradient(160deg,#D8C3E8,#7B5EA7)"></div>
+          <div style="flex:1 1 260px;min-width:0"><div style="font-weight:600;overflow-wrap:anywhere">DSC_0093.jpg</div><div class="mono" style="font-size:12px;color:#4A524C">12,7 MiB</div></div>
+          <span class="chip">Đang chờ</span>
+          <button class="ib" type="button" aria-label="Hủy DSC_0093.jpg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </li>
+        <li class="row">
+          <div class="thumb" style="background:linear-gradient(160deg,#9BC1BC,#5D7B78)"></div>
+          <div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;justify-content:space-between;gap:12px"><span style="font-weight:600;overflow-wrap:anywhere">DSC_0094.jpg</span><span class="mono" style="font-size:13px">33%</span></div>
+            <div class="ltrack"><div style="width:33%;background:#6B736D"></div></div>
+            <div class="mono" style="font-size:12px;color:#4A524C">Đã tạm dừng</div>
+          </div>
+          <button class="ib" type="button" aria-label="Tiếp tục DSC_0094.jpg"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button>
+          <button class="ib" type="button" aria-label="Hủy DSC_0094.jpg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </li>
+        <li class="row">
+          <div class="thumb" style="background:#E2E1D9;color:#4A524C"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Không có bản xem trước"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 15l5-5 4 4 3-3 6 6"/></svg></div>
+          <div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:6px">
+            <div style="font-weight:600;overflow-wrap:anywhere">Time-lapse-04.mov</div>
+            <div class="mono" style="font-size:12px;color:#4A524C">2,4 GiB</div>
+            <div style="font-size:14px;color:#7A2414">File chưa được xác nhận lưu. Thử lại hoặc liên hệ quản trị viên nếu lỗi tiếp diễn.</div>
+          </div>
+          <span class="chip bad">Chưa tải lên được</span>
+          <button class="ib" type="button" aria-label="Thử lại Time-lapse-04.mov"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/></svg></button>
+        </li>
+      </ul>
+    </section>
+
+    <p style="margin:0;font-size:14px;color:#4A524C;max-width:720px">Giữ tab này mở đến khi hoàn tất. Tạm dừng / tiếp tục chỉ có hiệu lực trong tab hiện tại.</p>
+  </main>
+
+  <footer style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;border-top:1.5px solid #111412;padding:22px 0 36px">
+    <span style="font-weight:600">Ảnh &amp; video, nguyên bản.</span>
+    <span class="eyebrow">Gather / Team Drive</span>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Gather — Quản trị link</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:'Bricolage Grotesque',system-ui,sans-serif;background:#EFEEE8;color:#111412;line-height:1.55}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:22px 0}
+.logo{font-weight:800;font-size:28px;letter-spacing:-0.04em;display:flex;align-items:center;gap:9px;line-height:1}
+.logo i{width:13px;height:13px;border-radius:50%;background:#C9EE4B;border:2px solid #111412;display:inline-block}
+.eyebrow{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#4A524C}
+.tabs{display:inline-flex;gap:4px;border:1.5px solid #111412;border-radius:999px;padding:3px;background:#FBFAF6}
+.tabs a{padding:8px 18px;border-radius:999px;font-size:14px;font-weight:600;color:#4A524C;text-decoration:none}
+.tabs a.on{background:#111412;color:#EFEEE8}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 22px;border-radius:999px;border:1.5px solid #111412;background:#111412;color:#EFEEE8;font:600 15px 'Bricolage Grotesque',sans-serif;cursor:pointer}
+.btn.lime{background:#C9EE4B;color:#111412}
+.btn.ghost{background:transparent;color:#111412}
+.btn.sm{min-height:44px;padding:0 16px;font-size:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 11px;font-size:13px;font-weight:600;background:#E2E1D9;color:#2B302C}
+.chip.ok{background:#DCEFB0;color:#1F3A0A}
+.chip.bad{background:#F6D5CC;color:#7A2414}
+.card{background:#FBFAF6;border:1.5px solid #111412;border-radius:28px;padding:32px}
+.field{display:flex;flex-direction:column;gap:8px}
+.field label{font-weight:600;font-size:15px}
+.field label small{font-weight:400;color:#4A524C;font-size:13px;margin-left:6px}
+.field input{height:52px;border-radius:14px;border:1.5px solid #111412;background:#fff;padding:0 16px;font:500 16px 'Bricolage Grotesque',sans-serif;color:#111412}
+.field input::placeholder{color:#6B736D}
+.hint{font-size:13px;color:#4A524C}
+.link{padding:22px 0;border-top:1.5px solid #D5D4CB;display:flex;flex-direction:column;gap:12px}
+.link:first-child{border-top:0}
+.url{display:inline-flex;align-items:center;gap:8px;background:#EFEEE8;border-radius:10px;padding:6px 12px;font-family:'JetBrains Mono',monospace;font-size:13px;min-width:0;overflow-wrap:anywhere}
+</style>
+<div class="wrap">
+  <header class="hdr">
+    <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+      <div class="logo">gather <span class="eyebrow" style="font-weight:400;margin-left:6px">Quản trị</span></div>
+      <nav class="tabs" aria-label="Quản trị"><a class="on" href="03-admin-link.html">Link chia sẻ</a><a href="04-admin-hoat-dong.html">Hoạt động</a></nav>
+    </div>
+    <button class="btn ghost sm" type="button">Đăng xuất</button>
+  </header>
+
+  <main style="padding:32px 0 72px;display:flex;flex-direction:column;gap:32px">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="eyebrow">Gather / Quản trị</div>
+      <h1 style="margin:0;font-weight:800;font-size:clamp(40px,5.5vw,68px);letter-spacing:-0.045em;line-height:1">Không gian của nhóm.</h1>
+    </div>
+
+    <div style="display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start">
+      <section class="card" style="flex:1 1 560px;min-width:0" aria-labelledby="l1">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px">
+          <div style="display:flex;align-items:baseline;gap:12px"><h2 id="l1" style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.03em">Link chia sẻ</h2><span class="mono" style="font-size:13px;color:#4A524C">3 không gian</span></div>
+          <button class="btn ghost sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 10-2.3 5.7M20 4v7h-7"/></svg>Làm mới danh sách</button>
+        </div>
+
+        <div class="link">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+            <h3 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em">Hậu trường buổi chụp</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="chip ok">Đang mở</span><span class="chip">Có mã PIN</span></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;min-width:0"><span class="url">/s/hau-truong-q4</span><span class="mono" style="font-size:12px;color:#4A524C">Hạn mức 10 GB / file</span></div>
+            <button class="btn lime sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg>Copy link</button>
+          </div>
+        </div>
+
+        <div class="link">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+            <h3 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em">Sự kiện ra mắt</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="chip ok">Đang mở</span><span class="chip">Không có PIN</span></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;min-width:0"><span class="url">/s/su-kien-ra-mat</span><span class="mono" style="font-size:12px;color:#4A524C">Hạn mức 5 GB / file</span></div>
+            <button class="btn lime sm" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/></svg>Copy link</button>
+          </div>
+        </div>
+
+        <div class="link" style="opacity:.8">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+            <h3 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em">Ảnh team-building</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="chip bad">Đã hết hạn</span><span class="chip">Có mã PIN</span></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;min-width:0"><span class="url">/s/team-building</span><span class="mono" style="font-size:12px;color:#4A524C">Hạn mức 2 GB / file</span></div>
+            <button class="btn ghost sm" type="button">Copy link</button>
+          </div>
+        </div>
+        <p role="status" style="margin:16px 0 0;padding:12px 16px;border-radius:14px;background:#DCEFB0;color:#1F3A0A;font-size:14px;font-weight:500">Đã sao chép link “Hậu trường buổi chụp”.</p>
+      </section>
+
+      <aside class="card" style="flex:1 1 400px;min-width:0;max-width:520px;background:#111412;color:#EFEEE8;display:flex;flex-direction:column;gap:22px" aria-labelledby="c1">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="eyebrow" style="color:#C9EE4B">Thêm một không gian</div>
+          <h2 id="c1" style="margin:0;font-size:34px;font-weight:800;letter-spacing:-0.035em;line-height:1.05">Tạo link mới</h2>
+          <p style="margin:0;color:#C9D1CA;font-size:15px">Chọn nơi lưu. Gửi link. Để cả nhóm góp những khoảnh khắc.</p>
+        </div>
+        <form style="display:flex;flex-direction:column;gap:18px" onsubmit="return false">
+          <div class="field"><label for="t">Tên link</label><input id="t" type="text" placeholder="Ví dụ: Hậu trường buổi chụp"></div>
+          <div class="field"><label for="f">Google Drive Folder ID / URL</label><input id="f" type="text" placeholder="drive.google.com/drive/folders/…"><span class="hint" style="color:#A9B3AB">Thư mục phải thuộc tài khoản Drive đã kết nối.</span></div>
+          <div class="field"><label for="p">Mã PIN <small style="color:#A9B3AB">(tùy chọn)</small></label><input id="p" type="password" placeholder="Ít nhất 4 ký tự"></div>
+          <div class="field"><label for="q">Hạn mức mỗi file (GB)</label><input id="q" type="text" inputmode="decimal" value="10"><span class="hint" style="color:#A9B3AB">1 GB = 1 GiB (1.024³ byte). Không phải tổng dung lượng link.</span></div>
+          <button class="btn lime" type="submit" style="width:100%">Tạo link chia sẻ</button>
+        </form>
+      </aside>
+    </div>
+  </main>
+
+  <footer style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;border-top:1.5px solid #111412;padding:22px 0 36px">
+    <span style="font-weight:600">Ảnh &amp; video, nguyên bản.</span>
+    <span class="eyebrow">Gather / Team Drive</span>
+  </footer>
+</div>
+</body>
+</html>

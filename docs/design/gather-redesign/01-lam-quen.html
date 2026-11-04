@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Gather — Làm quen</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:'Bricolage Grotesque',system-ui,sans-serif;background:#EFEEE8;color:#111412;line-height:1.55}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:22px 0}
+.logo{font-weight:800;font-size:28px;letter-spacing:-0.04em;display:flex;align-items:center;gap:9px;line-height:1}
+.logo i{width:13px;height:13px;border-radius:50%;background:#C9EE4B;border:2px solid #111412;display:inline-block}
+.eyebrow{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#4A524C}
+.seg{display:inline-flex;border:1.5px solid #111412;border-radius:999px;padding:3px;background:#FBFAF6}
+.seg span{padding:6px 14px;border-radius:999px;font-size:13px;font-weight:500;color:#4A524C}
+.seg span.on{background:#111412;color:#EFEEE8}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 24px;border-radius:999px;border:1.5px solid #111412;background:#111412;color:#EFEEE8;font:600 16px 'Bricolage Grotesque',sans-serif;cursor:pointer}
+.card{background:#FBFAF6;border:1.5px solid #111412;border-radius:28px;padding:36px}
+.field{display:flex;flex-direction:column;gap:8px}
+.field label{font-weight:600;font-size:15px}
+.field input{height:52px;border-radius:14px;border:1.5px solid #111412;background:#fff;padding:0 16px;font:500 16px 'Bricolage Grotesque',sans-serif;color:#111412}
+.field input::placeholder{color:#6B736D}
+.hint{font-size:13px;color:#4A524C}
+.tile{border-radius:12px;aspect-ratio:3/4;flex:1 1 0;min-width:0;border:1.5px solid #111412}
+</style>
+<div class="wrap">
+  <header class="hdr">
+    <div class="logo">gather <span class="eyebrow" style="font-weight:400;letter-spacing:.12em;margin-left:6px">Team Drive</span></div>
+    <div class="seg" role="group" aria-label="Giao diện"><span>Tự động</span><span class="on">Sáng</span><span>Tối</span></div>
+  </header>
+
+  <main style="display:flex;flex-wrap:wrap;gap:56px;align-items:center;padding:48px 0 72px">
+    <section style="flex:1 1 520px;min-width:0;display:flex;flex-direction:column;gap:28px">
+      <div class="eyebrow">Không gian chia sẻ</div>
+      <h1 style="margin:0;font-weight:800;font-size:clamp(48px,7vw,92px);line-height:.95;letter-spacing:-0.045em">Gửi những điều <span style="background:linear-gradient(transparent 62%,#C9EE4B 62%,#C9EE4B 92%,transparent 92%)">đáng lưu giữ.</span></h1>
+      <p style="margin:0;font-size:19px;max-width:520px;color:#2B302C">Ảnh từ buổi chụp. Video của cả hành trình. Đưa tất cả về cùng một nơi, với chất lượng nguyên bản.</p>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+        <div style="display:inline-flex;align-items:center;gap:10px;border:1.5px solid #111412;border-radius:999px;padding:8px 18px 8px 8px;background:#FBFAF6">
+          <span class="mono" style="background:#111412;color:#C9EE4B;border-radius:999px;padding:5px 12px;font-size:11px;letter-spacing:.1em">ĐANG GỬI ĐẾN</span>
+          <span style="font-weight:600">Hậu trường buổi chụp</span>
+        </div>
+        <span class="hint">Không cần đăng nhập Google.</span>
+      </div>
+      <div style="display:flex;gap:10px;max-width:520px;margin-top:8px" aria-hidden="true">
+        <div class="tile" style="background:linear-gradient(160deg,#F4A261,#E76F51)"></div>
+        <div class="tile" style="background:linear-gradient(160deg,#9BC1BC,#3D5A80)"></div>
+        <div class="tile" style="background:linear-gradient(160deg,#C9EE4B,#6A994E)"></div>
+        <div class="tile" style="background:linear-gradient(160deg,#D8C3E8,#7B5EA7)"></div>
+      </div>
+    </section>
+
+    <section class="card" style="flex:1 1 420px;min-width:0;max-width:540px;display:flex;flex-direction:column;gap:24px">
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="eyebrow">01 / Làm quen một chút</div>
+        <h2 style="margin:0;font-size:40px;font-weight:800;letter-spacing:-0.035em;line-height:1.05">Bạn là ai?</h2>
+        <p style="margin:0;color:#2B302C">Để nhóm biết những khoảnh khắc này đến từ bạn.</p>
+      </div>
+      <form style="display:flex;flex-direction:column;gap:20px" onsubmit="return false">
+        <div class="field">
+          <label for="name">Tên người gửi</label>
+          <input id="name" type="text" placeholder="Tên của bạn" maxlength="100" value="Minh Anh">
+        </div>
+        <div class="field">
+          <label for="pin">Mã PIN</label>
+          <input id="pin" type="password" placeholder="••••" value="1234">
+          <span class="hint">Mã được cung cấp cùng link chia sẻ.</span>
+        </div>
+        <button class="btn" type="submit" style="width:100%;margin-top:4px">Tiếp tục
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <footer style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;border-top:1.5px solid #111412;padding:22px 0 36px">
+    <span style="font-weight:600">Ảnh &amp; video, nguyên bản.</span>
+    <span class="eyebrow">Gather / Team Drive</span>
+  </footer>
+</div>
+</body>
+</html>

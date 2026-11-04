@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Gather — Hoạt động</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:'Bricolage Grotesque',system-ui,sans-serif;background:#EFEEE8;color:#111412;line-height:1.55}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.wrap{max-width:1240px;margin:0 auto;padding:0 32px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:22px 0}
+.logo{font-weight:800;font-size:28px;letter-spacing:-0.04em;display:flex;align-items:center;gap:9px;line-height:1}
+.logo i{width:13px;height:13px;border-radius:50%;background:#C9EE4B;border:2px solid #111412;display:inline-block}
+.eyebrow{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#4A524C}
+.tabs{display:inline-flex;gap:4px;border:1.5px solid #111412;border-radius:999px;padding:3px;background:#FBFAF6}
+.tabs a{padding:8px 18px;border-radius:999px;font-size:14px;font-weight:600;color:#4A524C;text-decoration:none}
+.tabs a.on{background:#111412;color:#EFEEE8}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 22px;border-radius:999px;border:1.5px solid #111412;background:#111412;color:#EFEEE8;font:600 15px 'Bricolage Grotesque',sans-serif;cursor:pointer}
+.btn.ghost{background:transparent;color:#111412}
+.btn.sm{min-height:44px;padding:0 16px;font-size:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600;background:#E2E1D9;color:#2B302C;white-space:nowrap}
+.chip.ok{background:#DCEFB0;color:#1F3A0A}
+.chip.bad{background:#F6D5CC;color:#7A2414}
+.chip.warn{background:#F6E3B4;color:#5C3D00}
+.chip.run{background:#111412;color:#C9EE4B}
+.card{background:#FBFAF6;border:1.5px solid #111412;border-radius:28px;padding:32px;display:flex;flex-direction:column;gap:20px}
+.dark{background:#111412;color:#EFEEE8;border-radius:28px;padding:32px;display:flex;flex-direction:column;gap:22px}
+.field{display:flex;flex-direction:column;gap:6px;flex:1 1 200px;min-width:0}
+.field label{font-weight:600;font-size:14px}
+.field input,.field select{height:48px;border-radius:14px;border:1.5px solid #111412;background:#fff;padding:0 14px;font:500 15px 'Bricolage Grotesque',sans-serif;color:#111412}
+.hint{font-size:13px;color:#4A524C}
+.kpi{flex:1 1 170px;min-width:0;border-top:1.5px solid #3B443D;padding-top:14px}
+.kpi .k{font-size:13px;color:#A9B3AB}
+.kpi .v{font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:500;letter-spacing:-0.03em;margin-top:4px}
+.scroll{overflow-x:auto;border:1.5px solid #111412;border-radius:18px;background:#fff}
+table{border-collapse:collapse;width:100%;min-width:720px;font-size:14px}
+caption{text-align:left;padding:0;height:0;overflow:hidden;font-size:0}
+th{text-align:left;font-weight:600;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#4A524C;padding:12px 16px;background:#F4F3EC;border-bottom:1.5px solid #111412;white-space:nowrap}
+td{padding:14px 16px;border-top:1px solid #E2E1D9;vertical-align:top}
+tr:first-child td{border-top:0}
+td.n,th.n{text-align:right;font-family:'JetBrains Mono',monospace}
+.sub{font-size:12px;color:#4A524C;margin-top:2px}
+.pager{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.mini{height:6px;border-radius:99px;background:#DAD9D0;overflow:hidden;width:120px;margin-top:6px}
+.mini>div{height:100%;background:#111412}
+</style>
+<div class="wrap">
+  <header class="hdr">
+    <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+      <div class="logo">gather <span class="eyebrow" style="font-weight:400;margin-left:6px">Quản trị</span></div>
+      <nav class="tabs" aria-label="Quản trị"><a href="03-admin-link.html">Link chia sẻ</a><a class="on" href="04-admin-hoat-dong.html">Hoạt động</a></nav>
+    </div>
+    <button class="btn ghost sm" type="button">Đăng xuất</button>
+  </header>
+
+  <main style="padding:32px 0 72px;display:flex;flex-direction:column;gap:32px">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <div class="eyebrow">Gather / Hoạt động</div>
+      <h1 style="margin:0;font-weight:800;font-size:clamp(40px,5.5vw,68px);letter-spacing:-0.045em;line-height:1">Tổng quan upload</h1>
+      <p style="margin:0;color:#2B302C;max-width:640px">Số liệu đã được máy chủ xác minh, không phải dung lượng hiện tại trên Drive.</p>
+    </div>
+
+    <form class="card" style="gap:16px" onsubmit="return false" aria-label="Bộ lọc">
+      <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end">
+        <div class="field"><label for="s">Phạm vi link</label><select id="s"><option>Tất cả link</option></select></div>
+        <div class="field"><label for="a">Hoàn tất từ</label><input id="a" type="text" placeholder="dd/mm/yyyy hh:mm"></div>
+        <div class="field"><label for="b">Hoàn tất trước</label><input id="b" type="text" placeholder="dd/mm/yyyy hh:mm"></div>
+        <button class="btn" type="submit" style="flex:none">Áp dụng bộ lọc</button>
+      </div>
+      <span class="hint">Thời gian địa phương; bỏ trống cả hai để xem toàn thời gian. Chỉ lọc số liệu đã hoàn tất.</span>
+    </form>
+
+    <section class="dark" aria-labelledby="v1">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px">
+        <div><div class="eyebrow" style="color:#C9EE4B">Toàn thời gian</div><h2 id="v1" style="margin:6px 0 0;font-size:32px;font-weight:800;letter-spacing:-0.035em">Upload đã xác minh</h2></div>
+        <span class="mono" style="font-size:12px;color:#A9B3AB">Cập nhật: 13:42:08</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:20px 24px">
+        <div class="kpi"><div class="k">Tổng dung lượng</div><div class="v" style="color:#C9EE4B">184,6 GB</div></div>
+        <div class="kpi"><div class="k">Tổng file</div><div class="v">1.248</div></div>
+        <div class="kpi"><div class="k">Ảnh</div><div class="v">1.012</div></div>
+        <div class="kpi"><div class="k">Video</div><div class="v">236</div></div>
+        <div class="kpi"><div class="k">File khác</div><div class="v">0</div></div>
+        <div class="kpi"><div class="k">Nhóm người gửi</div><div class="v">17</div></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:#C9D1CA" class="mono"><span>Đang xử lý: 3</span><span>Thất bại: 2</span><span>Hết hạn: 1</span><span>Đã hủy: 4</span></div>
+      <p style="margin:0;font-size:13px;color:#A9B3AB">1 GB = 1.000.000.000 byte. File khác hiện chưa được hỗ trợ upload.</p>
+    </section>
+
+    <section class="card" aria-labelledby="u1">
+      <div style="display:flex;flex-direction:column;gap:4px"><div class="eyebrow">Phiên người gửi</div><h2 id="u1" style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.03em">Người upload</h2></div>
+      <div class="scroll tabindex" tabindex="0" role="region" aria-label="Bảng người upload, cuộn ngang">
+        <table>
+          <caption>Người upload</caption>
+          <thead><tr><th scope="col">Người gửi / định danh</th><th scope="col" class="n">File đã xác minh</th><th scope="col" class="n">Dung lượng</th><th scope="col" class="n">Ảnh</th><th scope="col" class="n">Video</th><th scope="col" class="n">Khác</th><th scope="col" class="n">Đang xử lý</th><th scope="col" class="n">Lỗi</th><th scope="col">Hoạt động cuối</th></tr></thead>
+          <tbody>
+            <tr><th scope="row" style="text-align:left;padding:14px 16px;font-weight:600">Minh Anh<div class="sub">Phiên người gửi</div></th><td class="n">212</td><td class="n">41,2 GB</td><td class="n">188</td><td class="n">24</td><td class="n">0</td><td class="n">2</td><td class="n">0</td><td class="mono" style="font-size:13px">13:41</td></tr>
+            <tr><th scope="row" style="text-align:left;padding:14px 16px;font-weight:600">Quốc Bảo<div class="sub">Phiên người gửi</div></th><td class="n">164</td><td class="n">33,8 GB</td><td class="n">120</td><td class="n">44</td><td class="n">0</td><td class="n">1</td><td class="n">1</td><td class="mono" style="font-size:13px">13:12</td></tr>
+            <tr><th scope="row" style="text-align:left;padding:14px 16px;font-weight:600">Thu Hà<div class="sub">Thành viên cũ · 3 tên đã dùng</div><div class="sub">Dữ liệu cũ — nhóm theo tên, có thể gồm nhiều người</div></th><td class="n">97</td><td class="n">19,0 GB</td><td class="n">90</td><td class="n">7</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="mono" style="font-size:13px">Hôm qua</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pager"><span class="hint">Định danh tự khai theo phiên, không phải tài khoản.</span><div style="display:flex;gap:8px;align-items:center"><button class="btn ghost sm" type="button" disabled style="opacity:.55">Trang trước</button><span class="mono" style="font-size:13px">Trang 1</span><button class="btn ghost sm" type="button">Trang sau</button></div></div>
+    </section>
+
+    <section class="card" aria-labelledby="m1">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px">
+        <div style="display:flex;flex-direction:column;gap:4px"><div class="eyebrow" style="display:flex;align-items:center;gap:8px"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="#2F7A1E"/></svg> Tín hiệu trực tiếp</div><h2 id="m1" style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.03em">Giám sát upload</h2></div>
+        <div class="field" style="flex:0 1 240px"><label for="l">Danh sách upload</label><select id="l"><option>Đang xử lý</option><option>Lịch sử kết thúc</option></select></div>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Bảng giám sát upload, cuộn ngang">
+        <table>
+          <caption>Giám sát upload</caption>
+          <thead><tr><th scope="col">File / dung lượng</th><th scope="col">Người gửi / link</th><th scope="col">Máy chủ</th><th scope="col">Tín hiệu trình duyệt</th></tr></thead>
+          <tbody>
+            <tr><td><b style="overflow-wrap:anywhere">Hau-truong-final.mov</b><div class="sub mono">1,8 GiB</div></td><td>Minh Anh<div class="sub">Hậu trường buổi chụp</div></td><td><span class="chip run">Sẵn sàng</span></td><td><span class="chip">● Tín hiệu trực tiếp</span> <span class="chip run" style="margin-left:4px">Đang tải</span><div class="mono" style="font-size:13px;margin-top:6px">72% <span style="color:#4A524C">· Ước lượng từ trình duyệt, chưa xác minh</span></div><div class="mini"><div style="width:72%"></div></div></td></tr>
+            <tr><td><b>Gioi-thieu-san-pham.mp4</b><div class="sub mono">940 MiB</div></td><td>Quốc Bảo<div class="sub">Sự kiện ra mắt</div></td><td><span class="chip">Đang xác minh</span></td><td><span class="chip warn">◷ Tín hiệu cũ</span> <span class="chip" style="margin-left:4px">Đang thử lại</span><div class="mono" style="font-size:13px;margin-top:6px">99% <span style="color:#4A524C">· Ước lượng từ trình duyệt, chưa xác minh</span></div></td></tr>
+            <tr><td><b>Time-lapse-04.mov</b><div class="sub mono">2,4 GiB</div></td><td>Quốc Bảo<div class="sub">Hậu trường buổi chụp</div></td><td><span class="chip bad">Lỗi có thể thử lại</span></td><td><span class="chip bad">Lỗi trình duyệt</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin:0;font-size:13px;color:#4A524C">Cập nhật mỗi 2 giây khi tab hiển thị. Không lọc ngày. Đang xử lý không đồng nghĩa đang truyền dữ liệu.</p>
+    </section>
+
+    <section class="card" aria-labelledby="d1">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+        <h2 id="d1" style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.03em">Trạng thái bộ nhớ Drive</h2>
+        <span class="chip ok" style="font-size:14px;padding:6px 14px">Có quyền truy cập thư mục</span>
+      </div>
+      <dl style="display:flex;flex-wrap:wrap;gap:20px 40px;margin:0">
+        <div style="flex:1 1 220px"><dt class="hint">Phạm vi kiểm tra</dt><dd style="margin:2px 0 0;font-weight:600">Thư mục mặc định (không phải mọi link)</dd></div>
+        <div style="flex:1 1 180px"><dt class="hint">Kiểm tra lần cuối</dt><dd class="mono" style="margin:2px 0 0">13:41:50</dd></div>
+        <div style="flex:1 1 180px"><dt class="hint">Thành công lần cuối</dt><dd class="mono" style="margin:2px 0 0">13:41:50</dd></div>
+      </dl>
+      <p style="margin:0;padding:14px 18px;border-radius:14px;background:#F6E3B4;color:#5C3D00;font-size:14px">Dung lượng đã dùng / còn lại: chưa biết. Không có dữ liệu quota, không có nghĩa là không giới hạn. Kiểm tra quyền thư mục không bảo đảm upload tiếp theo thành công.</p>
+    </section>
+  </main>
+
+  <footer style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;border-top:1.5px solid #111412;padding:22px 0 36px">
+    <span style="font-weight:600">Ảnh &amp; video, nguyên bản.</span>
+    <span class="eyebrow">Gather / Team Drive</span>
+  </footer>
+</div>
+</body>
+</html>
