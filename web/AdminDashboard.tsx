@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Copy, Folder, RotateCcw } from 'lucide-react';
+import { Copy, Folder, Power, RotateCcw, Trash2 } from 'lucide-react';
 import { MAX_FILE_BYTES, normalizeFolderName } from '../shared/contracts';
 import type { CreateShareRequest } from '../shared/contracts';
 import type { AdminShareDto, AnalyticsQuery, AnalyticsResponse, UploadersResponse, AdminUploadsResponse, AdminMonitoredUploadDto, DriveStatusResponse, UploadStatus, ObservedUploadPhase } from '../shared/contracts';
@@ -42,6 +42,7 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [copyFallback, setCopyFallback] = useState('');
+  const [shareBusy, setShareBusy] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [folder, setFolder] = useState('');
   const [pin, setPin] = useState('');
@@ -121,6 +122,27 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
     // Focus after the disabled payload controls have been unlocked.
     requestAnimationFrame(() => titleInput.current?.focus());
   }
+  async function setActive(share: AdminShareDto, active: boolean) {
+    setShareBusy(share.id); setCopyFallback('');
+    try {
+      const updated = await api.updateShare(share.id, { active });
+      setShares((old) => old.map((item) => item.id === share.id ? updated : item));
+      setFeedback(active ? `Đã mở lại link “${share.title}”.` : `Đã tắt link “${share.title}”. Người gửi không thể tải lên nữa; file đã gửi vẫn nằm trên Drive.`);
+    } catch (failure) { setFeedback(safeError(failure)); }
+    finally { setShareBusy(null); }
+  }
+  async function removeShare(share: AdminShareDto) {
+    if (!window.confirm(`Xóa link “${share.title}”?\nLink sẽ biến mất khỏi danh sách và không thể khôi phục. Thư mục trên Google Drive không bị xóa.`)) return;
+    setShareBusy(share.id); setCopyFallback('');
+    try {
+      await api.deleteShare(share.id);
+      setShares((old) => old.filter((item) => item.id !== share.id));
+      setFeedback(`Đã xóa link “${share.title}”.`);
+    } catch (failure) {
+      setFeedback(failure instanceof ApiError && failure.status === 409
+        ? `Link “${share.title}” đã có lượt upload nên không thể xóa. Hãy dùng “Tắt link”.` : safeError(failure));
+    } finally { setShareBusy(null); }
+  }
   async function copy(share: AdminShareDto) {
     const url = new URL(`/s/${encodeURIComponent(share.slug)}`, window.location.origin).href;
     setCopyFallback('');
@@ -128,7 +150,7 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
     catch { setCopyFallback(url); setFeedback('Trình duyệt không cho phép sao chép. Chọn và sao chép link bên dưới.'); }
   }
   return <><div className="dashboard-grid" hidden={activity}><section className="shares-section" aria-labelledby="shares-heading"><div className="section-heading"><div className="share-heading"><h2 id="shares-heading">Link chia sẻ</h2><span className="muted">{shares.length} không gian</span></div><button className="text-button" disabled={loading} onClick={() => setAttempt((old) => old + 1)}><RotateCcw aria-hidden="true" />Làm mới danh sách</button></div>
-    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="link-list">{shares.map((share) => <li className="link" key={share.id}><div className="share-title-row"><h3>{share.title}</h3><div className="share-chips"><span className={`chip ${share.active && !(share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) ? 'ok' : 'bad'}`}>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'}</span><span className="chip">{share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'}</span></div></div><div className="share-url-row"><div className="share-detail"><code className="url">/s/{share.slug}</code><span className="share-limit">Hạn mức {formatBytes(share.maxFileBytes)} / file</span></div><button aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button></div></li>)}</ul>}
+    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="link-list">{shares.map((share) => <li className="link" key={share.id}><div className="share-title-row"><h3>{share.title}</h3><div className="share-chips"><span className={`chip ${share.active && !(share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) ? 'ok' : 'bad'}`}>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'}</span><span className="chip">{share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'}</span></div></div><div className="share-url-row"><div className="share-detail"><code className="url">/s/{share.slug}</code><span className="share-limit">Hạn mức {formatBytes(share.maxFileBytes)} / file</span></div><div className="share-actions"><button aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button><button className="share-secondary" disabled={shareBusy !== null} aria-label={`${share.active ? 'Tắt' : 'Mở lại'} link ${share.title}`} onClick={() => { void setActive(share, !share.active); }}><Power aria-hidden="true" /><span>{share.active ? 'Tắt link' : 'Mở lại'}</span></button><button className="share-secondary share-danger" disabled={shareBusy !== null} aria-label={`Xóa link ${share.title}`} onClick={() => { void removeShare(share); }}><Trash2 aria-hidden="true" /><span>Xóa</span></button></div></div></li>)}</ul>}
     <p role="status" className="feedback">{feedback}</p>{copyFallback && <label>Sao chép thủ công<input readOnly value={copyFallback} onFocus={(event) => event.currentTarget.select()} /></label>}
   </section><aside className="create-panel"><p className="eyebrow">THÊM MỘT KHÔNG GIAN</p><h2>Tạo link mới</h2><p className="muted">Chọn nơi lưu. Gửi link. Để cả nhóm góp những khoảnh khắc.</p><form className="stack" onSubmit={create}>
     <label>Tên link<input ref={titleInput} disabled={busy || pending !== null} required maxLength={200} placeholder="Ví dụ: Hậu trường buổi chụp" value={title} onChange={(event) => setTitle(event.target.value)} /></label>

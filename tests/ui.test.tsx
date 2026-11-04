@@ -177,6 +177,36 @@ describe('admin dashboard', () => {
     expect(await screen.findByLabelText('Mật khẩu Admin')).toBeInTheDocument();
     expect(api.logout).toHaveBeenCalledOnce();
   });
+  it('deactivates and reactivates a share from the list', async () => {
+    const api = apiFixture();
+    const update = vi.spyOn(api, 'updateShare')
+      .mockResolvedValueOnce({ ...share, active: false })
+      .mockResolvedValueOnce({ ...share, active: true });
+    render(<App api={api} path="/admin" />); await loginAdmin();
+    fireEvent.click(await screen.findByRole('button', { name: 'Tắt link Studio tháng mười' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith('share-1', { active: false }));
+    expect(await screen.findByText('Đã đóng')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mở lại link Studio tháng mười' }));
+    await waitFor(() => expect(update).toHaveBeenLastCalledWith('share-1', { active: true }));
+    expect(await screen.findByText('Đang mở')).toBeInTheDocument();
+  });
+  it('deletes a share only after confirmation and explains a 409 when it already has uploads', async () => {
+    const api = apiFixture();
+    const remove = vi.spyOn(api, 'deleteShare').mockRejectedValueOnce(new ApiError('CONFLICT', 409, false)).mockResolvedValueOnce();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    render(<App api={api} path="/admin" />); await loginAdmin();
+    const button = await screen.findByRole('button', { name: 'Xóa link Studio tháng mười' });
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText(/đã có lượt upload nên không thể xóa/u)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Studio tháng mười' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa link Studio tháng mười' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Studio tháng mười' })).not.toBeInTheDocument());
+    expect(screen.getByText('Đã xóa link “Studio tháng mười”.')).toBeInTheDocument();
+  });
   it('provides a manual copy fallback and validates folder URLs before sending', async () => {
     const api = apiFixture();
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });

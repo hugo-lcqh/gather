@@ -177,6 +177,12 @@ label small { display: block; margin-top: 8px; }
 .share-detail code { display: inline-block; max-width: 100%; padding: 6px 12px; border-radius: 10px; background: var(--paper); color: var(--muted); font-family: var(--mono); font-size: .8125rem; overflow-wrap: anywhere; }
 .link-list button { grid-column: 2; justify-self: start; margin-left: auto; min-height: 44px; padding-inline: 16px; font-size: .875rem; color: var(--on-accent); background: var(--accent); }
 .link-list button:hover:not(:disabled) { background: var(--accent); opacity: .9; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.link-list .share-actions button { margin-left: 0; }
+.link-list button.share-secondary { color: var(--ink); background: transparent; border: 1.5px solid var(--line); }
+.link-list button.share-secondary:hover:not(:disabled) { background: var(--surface-soft); opacity: 1; }
+.link-list button.share-danger { color: var(--ink); }
+.link-list button.share-danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 .create-panel { border: 1.5px solid var(--line); border-radius: var(--radius); padding: 32px; min-width: 0; }
 .create-panel .eyebrow { color: var(--accent); }
 .create-panel input { background: #fff; color: var(--dark-surface); border-color: #fff; }
