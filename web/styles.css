@@ -175,7 +175,7 @@ label small { display: block; margin-top: 8px; }
 .share-detail h3 { overflow-wrap: anywhere; }
 .share-detail p { color: var(--muted); font-size: .8125rem; margin-block: 8px; }
 .share-detail code { display: inline-block; max-width: 100%; padding: 6px 12px; border-radius: 10px; background: var(--paper); color: var(--muted); font-family: var(--mono); font-size: .8125rem; overflow-wrap: anywhere; }
-.share-list button { grid-column: 2; justify-self: start; font-size: .875rem; color: var(--on-accent); background: var(--accent); }
+.share-list button { grid-column: 2; justify-self: start; margin-left: auto; min-height: 44px; padding-inline: 16px; font-size: .875rem; color: var(--on-accent); background: var(--accent); }
 .share-list button:hover:not(:disabled) { background: var(--accent); opacity: .9; }
 .create-panel { border: 1.5px solid var(--line); border-radius: var(--radius); padding: 32px; min-width: 0; }
 .create-panel .eyebrow { color: var(--accent); }
