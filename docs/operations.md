@@ -44,6 +44,8 @@ Dùng `.env` riêng tư (quyền `0600`) hoặc runtime secret store. Không com
 
 Không nới CORS/CSRF/CSP hay bỏ cookie `Secure` để chữa sai origin; nếu browser không hỗ trợ Secure cookie trên HTTP loopback thì dùng HTTPS tunnel để thử login.
 
+**Shared hosting cPanel/LiteSpeed:** đã triển khai thực tế (một instance, SQLite WAL trên disk tài khoản) nhưng cần startup file riêng, module `better-sqlite3` build cho glibc 2.28 và các file `server/schema*.sql`; xem [Deploy lên cPanel](deploy-cpanel.md). / **cPanel/LiteSpeed shared hosting:** deployed in practice (single instance, SQLite WAL on the account disk) but it needs its own startup file, a `better-sqlite3` build for glibc 2.28, and the `server/schema*.sql` files; see [Deploying on cPanel](deploy-cpanel.md).
+
 ## 3. Local persistent host / Chạy trực tiếp Node
 
 Cần Node theo `package.json` (`^22.22.2 || ^24.15.0`), disk local hỗ trợ SQLite WAL và đủ dung lượng cho DB/WAL/backup. Không đặt DB trên NFS/SMB hoặc thư mục đồng bộ cloud. Chạy từ root repo để resolve schema/static assets; cấu hình working directory cố định khi dùng service manager.

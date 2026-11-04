@@ -231,7 +231,7 @@ npm run build
 npm start
 ```
 
-Build tạo frontend trong `dist/web` và server trong `dist/server`. `npm start` chạy server đã build, phục vụ cả frontend và API trên port `3000` mặc định. Production cần HTTPS ở reverse proxy/TLS edge và `APP_ORIGIN` trùng với origin công khai. Restart process sau khi đổi env; dùng một instance với SQLite trên disk persistent (xem [operations](docs/operations.md)).
+Build tạo frontend trong `dist/web` và server trong `dist/server`. `npm start` chạy server đã build, phục vụ cả frontend và API trên port `3000` mặc định. Production cần HTTPS ở reverse proxy/TLS edge và `APP_ORIGIN` trùng với origin công khai. Restart process sau khi đổi env; dùng một instance với SQLite trên disk persistent (xem [operations](docs/operations.md)). Triển khai trên shared hosting cPanel/LiteSpeed cần thêm startup file và module native build riêng: xem [Deploy lên cPanel](docs/deploy-cpanel.md).
 
 #### HTTPS local qua Cloudflare Tunnel
 
@@ -436,7 +436,7 @@ npm run build
 npm start
 ```
 
-The build outputs the frontend to `dist/web` and the server to `dist/server`. `npm start` runs the built server, serving both the frontend and API on port `3000` by default. Production needs HTTPS at the reverse proxy/TLS edge and an `APP_ORIGIN` matching the public origin. Restart after environment changes; use one instance with SQLite on persistent disk (see [operations](docs/operations.md)).
+The build outputs the frontend to `dist/web` and the server to `dist/server`. `npm start` runs the built server, serving both the frontend and API on port `3000` by default. Production needs HTTPS at the reverse proxy/TLS edge and an `APP_ORIGIN` matching the public origin. Restart after environment changes; use one instance with SQLite on persistent disk (see [operations](docs/operations.md)). Deploying on cPanel/LiteSpeed shared hosting needs an extra startup file and a separately built native module: see [Deploying on cPanel](docs/deploy-cpanel.md).
 
 #### Local HTTPS through Cloudflare Tunnel
 
@@ -510,6 +510,7 @@ These automated checks do not replace a real Google Drive/browser CORS check.
 | --- | --- |
 | [Google Drive API & OAuth](docs/google-setup.md) | Thiết lập Desktop OAuth, quyền thư mục, kiểm tra và tunnel / Desktop OAuth, folder access, checks, and tunnels. |
 | [Docker Desktop](docs/docker-desktop.md) | Bật/tắt app và Quick Tunnel, lưu dữ liệu / Start/stop the app and Quick Tunnel, data persistence. |
+| [Deploy lên cPanel hosting](docs/deploy-cpanel.md) | Triển khai thực tế trên hosting cPanel/LiteSpeed: DNS, SSL, Node.js App, ba lỗi riêng của host và cách cập nhật / Real deployment on cPanel/LiteSpeed hosting: DNS, SSL, Node.js App, three host-specific failures, and updates. |
 | [Operations runbook](docs/operations.md) | Biến môi trường, triển khai, pending recovery, live gate và backup/restore / Configuration, deployment, pending recovery, live gate, and backup/restore. |
 | [Rclone migration](docs/rclone-migration.md) | Runbook di chuyển dữ liệu cũ và các bước cần phê duyệt / Legacy-data migration and approval gates. |
 | [GitHub publication](docs/github-publishing.md) | Kiểm kê, secret scan và quy trình xuất bản cần phê duyệt / Inventory, secret scanning, and approval-gated publication. |

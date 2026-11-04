@@ -30,3 +30,6 @@ blob-report/
 *.log
 
 .DS_Store
+
+# cPanel deploy build output
+/deploy/cpanel/native-out/
