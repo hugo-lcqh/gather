@@ -33,6 +33,8 @@ Repo chưa có Google Picker. Nếu bắt buộc dùng folder cũ chưa được
 
 ### 2.1 Thiết lập Web OAuth qua admin/API
 
+<img src="images/google-setup.png" width="720" alt="Tab Tài khoản Google khi chưa cấu hình: 3 bước trong Google Cloud Console và form lưu tệp JSON ứng dụng Web">
+
 1. Cấu hình các biến runtime bắt buộc trong README và khởi động app. **Không cần** `DRIVE_FOLDER_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` hay `GOOGLE_WEB_CLIENT_*` để mở admin lần đầu. Bỏ hẳn biến Google chưa dùng, không để biến legacy rỗng: env được cung cấp nhưng thiếu/sai vẫn làm startup thất bại. Nếu copy `.env.example`, xóa/comment các dòng `GOOGLE_SERVICE_ACCOUNT_*` cho cả hai luồng OAuth; Web-only còn phải bỏ cả bốn dòng legacy Google.
 2. Mở `<APP_ORIGIN>/admin`, đăng nhập rồi chọn tab **Tài khoản Google** (`/admin/google`). Admin có ba tab: **Link chia sẻ** (`/admin`), **Hoạt động** (`/admin/activity`) và **Tài khoản Google**. Khi chưa cấu hình Web client, tab hiển thị hướng dẫn bốn bước:
    1. **Mở đúng dự án, bật Drive API:** chọn cùng Google Cloud project với ứng dụng đang dùng (Desktop cũ nếu có), chỉ tạo mới nếu chưa có; bật **Google Drive API**. Đổi project có thể làm app mất quyền với folder cũ.
@@ -170,6 +172,8 @@ The consent/folder-creation commands below are for an operator to run **locally 
 There is no Google Picker flow in this repo. If an existing folder has not been authorized for this app, **stop and request a separate Picker task** under the same Google Cloud project/app; do not widen the scope to bypass the gate. Do not replace the Desktop callback with a public-domain callback.
 
 ### 2.1 Set up Web OAuth through admin/API
+
+<img src="images/google-setup.png" width="720" alt="Google accounts tab before setup: three Cloud Console steps and the Web client JSON form">
 
 1. Configure the required runtime variables in README and start the app. First-run admin **does not require** `DRIVE_FOLDER_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, or `GOOGLE_WEB_CLIENT_*`. Omit unused Google variables entirely rather than leaving legacy variables empty: a supplied incomplete/invalid environment still fails startup. If copying `.env.example`, remove/comment `GOOGLE_SERVICE_ACCOUNT_*` lines for either OAuth flow; Web-only setup must also omit all four legacy Google lines.
 2. Open `<APP_ORIGIN>/admin`, sign in, and select **Tài khoản Google** (Google accounts, `/admin/google`). Admin has three tabs: **Link chia sẻ** (share links, `/admin`), **Hoạt động** (activity, `/admin/activity`), and **Tài khoản Google**. When no Web client is configured, the tab shows a four-step guide:

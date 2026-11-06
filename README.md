@@ -36,7 +36,7 @@
 | Người gửi làm quen / Sender introduction | Quản lý link / Link management |
 | :---: | :---: |
 | <img src="docs/images/sender-identify.png" width="440" alt="Người gửi nhập tên để bắt đầu / Sender enters a name to get started"> | <img src="docs/images/admin-links.png" width="440" alt="Admin tạo và sao chép link chia sẻ / Admin creates and copies share links"> |
-| Nhập tên, mở khóa bằng PIN nếu có. / Enter a name and a PIN when required. | Tạo không gian nhận file và chọn thư mục đích. / Create a collection link and choose its destination. |
+| Nhập tên, mở khóa bằng PIN nếu có. / Enter a name and a PIN when required. | Tạo không gian nhận file, chọn tài khoản và thư mục đích. / Create a collection link and choose its account and folder. |
 
 **Gửi file nhiều luồng, theo dõi tiến độ / Concurrent uploads and progress**
 
@@ -53,6 +53,19 @@
 | <img src="docs/images/admin-activity.png" width="440" alt="Dashboard Admin giao diện sáng, thống kê và giám sát upload / Light admin dashboard with upload statistics and live monitoring"> | <img src="docs/images/admin-activity-dark.png" width="440" alt="Dashboard Admin giao diện tối, người gửi và tín hiệu upload / Dark admin dashboard with senders and upload telemetry"> |
 
 *Số liệu mẫu phân biệt file đã được backend xác minh với tín hiệu tiến độ từ trình duyệt. / Sample data distinguishes backend-verified files from browser-reported progress.*
+
+**Nhiều tài khoản Google / Multiple Google accounts**
+
+| Sáng / Light | Tối / Dark |
+| :---: | :---: |
+| <img src="docs/images/google-accounts.png" width="440" alt="Tab Tài khoản Google giao diện sáng: thẻ tài khoản, dung lượng, trạng thái và ứng dụng OAuth / Light Google accounts tab with account cards, quota, status and the OAuth app panel"> | <img src="docs/images/google-accounts-dark.png" width="440" alt="Tab Tài khoản Google giao diện tối / Dark Google accounts tab"> |
+
+*Kết nối tối đa 10 tài khoản, đặt mặc định, kiểm tra, tắt hoặc kết nối lại khi cần cấp quyền lại. / Connect up to 10 accounts; set a default, check, disable, or reconnect accounts that need reauthorization.*
+
+| Thiết lập lần đầu / First-run setup | Chọn tài khoản khi tạo link / Pick an account per link | Chuyển tài khoản / Switch account |
+| :---: | :---: | :---: |
+| <img src="docs/images/google-setup.png" width="290" alt="Hướng dẫn 3 bước trong Google Cloud Console và form lưu tệp JSON ứng dụng Web / Three Cloud Console steps and the Web client JSON form"> | <img src="docs/images/admin-link-account.png" width="290" alt="Form tạo link với thẻ chọn tài khoản lưu và dòng Lưu vào trên mỗi link / Create-link form with account cards and a storage line per link"> | <img src="docs/images/admin-switch-account.png" width="290" alt="Hộp thoại chuyển tài khoản lưu cho một link / Dialog to switch a link's storage account"> |
+| Dán hoặc thả tệp JSON, không cần sửa env hay khởi động lại. / Paste or drop the JSON file; no env edit or restart. | Mỗi link lưu vào một tài khoản, mặc định được chọn sẵn. / Each link stores into one account; the default is preselected. | File mới vào tài khoản mới; file cũ giữ nguyên. / New files go to the new account; existing files stay put. |
 
 <a id="how-it-works"></a>
 
