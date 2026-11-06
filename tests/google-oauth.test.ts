@@ -93,12 +93,21 @@ describe('GoogleOAuthService', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it.each(['code=one&code=two', 'code=one&error=access_denied', 'code=one&unexpected=value', 'code='])('rejects malformed query %s before exchange', async (suffix) => {
+  it.each(['code=one&code=two', 'code=one&error=access_denied', 'code=one&unexpected=value', 'code=', 'code=one&iss=https://evil.com'])('rejects malformed query %s before exchange', async (suffix) => {
     const { begin, service, fetcher } = setup();
     const { state, cookie } = begin();
     expect(await service.callback(`state=${state}&${suffix}`, cookie)).toMatchObject({ code: 'OAUTH_CALLBACK_INVALID' });
     expect(await service.callback(`state=${state}&code=retry`, cookie)).toMatchObject({ code: 'OAUTH_STATE_INVALID' });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('accepts RFC 9207 iss and hd parameters on callback', async () => {
+    const { begin, service, fetcher, connect } = setup();
+    fetcher.mockResolvedValueOnce(Response.json(tokens));
+    const { state, cookie } = begin();
+    const result = await service.callback(`state=${state}&code=one&iss=https%3A%2F%2Faccounts.google.com&hd=example.com`, cookie);
+    expect(result).toMatchObject({ connected: true });
+    expect(connect).toHaveBeenCalledTimes(1);
   });
 
   it.each([undefined, '', 'openid', `${GOOGLE_DRIVE_SCOPE} email`, `${GOOGLE_DRIVE_SCOPE} ${GOOGLE_DRIVE_SCOPE}`])('rejects missing/extra scopes: %s', async (scope) => {

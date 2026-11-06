@@ -66,9 +66,12 @@ export class GoogleOAuthService {
       }
       // Burn before validating denial/code, including a missing or mismatched cookie. Store uses DELETE RETURNING.
       const { verifier } = this.store.consumeState(digest(state), nonce ? digest(nonce) : undefined);
-      const allowed = ['state', 'code', 'error', 'error_description', 'error_uri', 'scope', 'authuser', 'prompt'];
+      const allowed = ['state', 'code', 'error', 'error_description', 'error_uri', 'scope', 'authuser', 'prompt', 'iss', 'hd'];
       for (const key of params.keys()) {
         if (!allowed.includes(key) || params.getAll(key).length !== 1) throw new GoogleConnectError('OAUTH_CALLBACK_INVALID');
+      }
+      if (params.has('iss') && !['https://accounts.google.com', 'accounts.google.com'].includes(params.get('iss')!)) {
+        throw new GoogleConnectError('OAUTH_CALLBACK_INVALID');
       }
       if (params.has('error')) {
         if (params.has('code')) throw new GoogleConnectError('OAUTH_CALLBACK_INVALID');
