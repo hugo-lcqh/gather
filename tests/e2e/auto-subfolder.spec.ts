@@ -28,7 +28,7 @@ const MANUAL = 'qa-authorized-manual';
 const INSTANCE = 'qa-auto-subfolder';
 const PASSWORD = 'qa-admin-password-only';
 const SUCCESS = 'Đã tạo link chia sẻ. Sao chép link để gửi cho nhóm.';
-const AUTO = 'Tự tạo thư mục con trong Team Uploads';
+const AUTO = 'Tạo thư mục mới';
 const MANUAL_LABEL = 'Nhập Folder ID / URL thủ công';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -199,7 +199,7 @@ async function login(page: Page, app: Harness) {
   await expect(page.getByRole('button', { name: 'Tạo link chia sẻ', exact: true })).toBeEnabled();
   // Single env identity retains automatic/manual choices without an account picker.
   await expect(page.getByLabel('Tài khoản Google lưu file')).toHaveCount(0);
-  await expect(page.getByText('Biến môi trường', { exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Lưu vào tài khoản', exact: true })).toContainText('Biến môi trường');
   await expect(page.getByRole('button', { name: 'Tắt env@example.test', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Bí mật ứng dụng (Client Secret)')).toHaveCount(0);
 }
@@ -233,7 +233,7 @@ async function upload(page: Page, app: Harness, slug: string, pin?: string) {
 test('default auto: Unicode child metadata, verification gate, locked form and upload to child, not root', async ({ page, app }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await login(page, app);
-  const group = page.getByRole('group', { name: 'Nơi lưu trên Google Drive' });
+  const group = page.getByRole('group', { name: 'Thư mục lưu' });
   await expect(group).toBeVisible();
   await expect(page.getByRole('radio', { name: AUTO })).toBeChecked();
   await expect(page.getByLabel('Google Drive Folder ID / URL')).toHaveCount(0);
