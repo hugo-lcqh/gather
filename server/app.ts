@@ -10,16 +10,23 @@ import { createUploadTelemetryRouter, UploadTelemetryStore } from './upload-tele
 import { createUploadsRouter } from './uploads.js';
 import type { UploadService } from './uploads.js';
 import type { ShareCreationService } from './share-creation.js';
+import type { ShareAccountChangeService } from './share-account-change.js';
+import type { DriveRegistry } from './drive-registry.js';
 import { originGuard, securityError, securityHeaders } from './security.js';
+import { createGoogleAccountsRouter, createGoogleCallbackRouter } from './google-accounts.js';
+import type { GoogleAccountsRouterOptions } from './google-accounts.js';
 
 export interface AppOptions {
   appOrigin: string;
   auth: AuthService;
   uploads: UploadService;
   shareCreation?: Pick<ShareCreationService, 'create'>;
+  shareAccountChange?: Pick<ShareAccountChangeService, 'change'>;
+  driveRegistry?: DriveRegistry;
   telemetry?: UploadTelemetryStore;
   dashboard?: DashboardStore;
   driveStatus?: DashboardDriveStatusReader;
+  googleAccounts?: Omit<GoogleAccountsRouterOptions, 'auth' | 'appOrigin'>;
   staticDir?: string;
   /** Cached provisioning/secret state; probes must not call Google. Defaults to not ready. */
   isReady?: () => boolean;
@@ -44,6 +51,9 @@ export function createApp(options: AppOptions) {
     res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unavailable' });
   });
 
+  if (options.googleAccounts) {
+    app.use('/api/admin/google', createGoogleCallbackRouter(options.googleAccounts.oauth));
+  }
   app.use('/api', originGuard(options.appOrigin));
   const metadataOnly: RequestHandler = (req, res, next) => {
     const length = req.headers['content-length'];
@@ -54,15 +64,21 @@ export function createApp(options: AppOptions) {
       if ((length !== undefined && Number(length) > 0) || req.headers['transfer-encoding']) {
         securityError(res, 415, 'INVALID_REQUEST'); return;
       }
-    } else if (!['POST', 'PATCH', 'DELETE'].includes(req.method) || !req.is('application/json')) {
+    } else if ((!['POST', 'PATCH', 'DELETE'].includes(req.method)
+      && !(req.method === 'PUT' && req.originalUrl.split('?', 1)[0] === '/api/admin/google/client'))
+      || !req.is('application/json')) {
       securityError(res, 415, 'INVALID_REQUEST'); return;
     }
     next();
   };
   app.use('/api', metadataOnly, express.json({ limit: '16kb', strict: true, inflate: false }));
   app.use('/api/auth', createAuthRouter(options.auth, options.appOrigin));
+  if (options.googleAccounts) {
+    app.use('/api/admin/google', createGoogleAccountsRouter({ ...options.googleAccounts,
+      auth: options.auth, appOrigin: options.appOrigin }));
+  }
   app.use('/api', createUploadsRouter({ service: options.uploads, auth: options.auth, appOrigin: options.appOrigin,
-    shareCreation: options.shareCreation }));
+    shareCreation: options.shareCreation, shareAccountChange: options.shareAccountChange, driveRegistry: options.driveRegistry }));
   app.use('/api', createUploadTelemetryRouter({ db: options.uploads.db, auth: options.auth, store: telemetry, appOrigin: options.appOrigin }));
   app.use('/api', createAdminDashboardRouter({ auth: options.auth, store: dashboard, shares: options.uploads.db,
     driveStatus: options.driveStatus, appOrigin: options.appOrigin }));

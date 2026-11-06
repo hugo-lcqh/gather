@@ -133,6 +133,73 @@ describe('Google Drive adapter', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['invalid_grant', 'invalid_client', 'unauthorized_client'])('notifies auth failure once with only allowlisted reason %s', async reason => {
+    const onAuthFailure = vi.fn(async () => {});
+    const fetcher = vi.fn<typeof fetch>(async () => json({ error: reason, error_description: 'refresh secret', access_token: 'secret' }, 400));
+    const adapter = new GoogleDriveAdapter(credentials, { fetch: fetcher, onAuthFailure });
+    const results = await Promise.allSettled([adapter.generateFileId(), adapter.generateFileId()]);
+    for (const result of results) {
+      expect(result.status).toBe('rejected');
+      if (result.status === 'rejected') {
+        expect(result.reason).toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE', message: 'DRIVE_AUTH_UNAVAILABLE' });
+        expect(JSON.stringify(result.reason)).not.toContain('secret');
+      }
+    }
+    expect(onAuthFailure.mock.calls).toEqual([[reason]]);
+    await expect(adapter.generateFileId()).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 400, body: { error: 'unknown secret' } },
+    { status: 401, body: { error: { reason: 'invalid_grant' } } },
+    { status: 400, body: { error_description: 'invalid_grant' } },
+    { status: 400, body: ['invalid_grant'] },
+    { status: 429, body: { error: 'invalid_grant' } },
+    { status: 503, body: { error: 'invalid_client' } },
+  ])('does not notify auth hook for unknown/malformed/transient token failure $status/$body', async ({ status, body }) => {
+    const onAuthFailure = vi.fn();
+    const adapter = new GoogleDriveAdapter(credentials, { fetch: vi.fn(async () => json(body, status)), onAuthFailure });
+    await expect(adapter.generateFileId()).rejects.toThrow(status < 429 ? 'DRIVE_AUTH_UNAVAILABLE' : 'DRIVE_UNAVAILABLE');
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('keeps malformed token JSON fail-closed without leaking it to the hook', async () => {
+    const onAuthFailure = vi.fn();
+    const fetcher = vi.fn(async () => new Response('refresh secret', { status: 401 }));
+    const adapter = new GoogleDriveAdapter(credentials, { fetch: fetcher, onAuthFailure });
+    await expect(adapter.generateFileId()).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+    await expect(adapter.generateFileId()).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('contains synchronous/asynchronous hook failures (async=%s)', async asynchronous => {
+    const onAuthFailure = vi.fn(() => {
+      if (asynchronous) return Promise.reject(new Error('database secret'));
+      throw new Error('database secret');
+    });
+    const adapter = new GoogleDriveAdapter(credentials, {
+      fetch: vi.fn(async () => json({ error: 'invalid_client', error_description: 'refresh secret' }, 401)), onAuthFailure,
+    });
+    await expect(adapter.generateFileId()).rejects.toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE', message: 'DRIVE_AUTH_UNAVAILABLE' });
+    expect(onAuthFailure.mock.calls).toEqual([['invalid_client']]);
+  });
+
+  it.each([401, 403])('does not persist reauth for Drive HTTP %s and preserves request/session behavior', async status => {
+    const onAuthFailure = vi.fn();
+    const fetcher = vi.fn<typeof fetch>(async input => String(input).includes('oauth2.')
+      ? json({ access_token: 'access', expires_in: 3600 })
+      : json({ error: { errors: [{ reason: 'storageQuotaExceeded' }], message: 'refresh secret' } }, status));
+    const adapter = new GoogleDriveAdapter(credentials, { fetch: fetcher, onAuthFailure });
+    const code = status === 401 ? 'DRIVE_AUTH_UNAVAILABLE' : 'DRIVE_QUOTA_EXCEEDED';
+    await expect(adapter.generateFileId()).rejects.toMatchObject({ code });
+    await expect(adapter.generateFileId()).rejects.toMatchObject({ code });
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('oauth2.'))).toHaveLength(status === 401 ? 2 : 1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
   it('signs a service-account assertion with drive.file scope, not delegated identity', async () => {
     const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const { adapter, fetcher } = setup({}, {

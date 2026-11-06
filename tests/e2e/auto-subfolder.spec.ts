@@ -10,6 +10,10 @@ import { createApp } from '../../server/app.js';
 import { AuthService } from '../../server/auth.js';
 import { UploaderDatabase } from '../../server/db.js';
 import { GoogleDriveAdapter } from '../../server/google.js';
+import { EnvDriveRegistry } from '../../server/drive-registry.js';
+import { GoogleAccountsStore } from '../../server/google-accounts-store.js';
+import { GoogleOAuthService } from '../../server/google-oauth.js';
+import { SecretCipher } from '../../server/secret-cipher.js';
 import { SHARE_CREATION_LEASE_MS, ShareCreationStore } from '../../server/share-creation-store.js';
 import { ShareCreationService } from '../../server/share-creation.js';
 import { SessionCipher } from '../../server/upload-store.js';
@@ -149,7 +153,16 @@ async function startApp(path: string, legacy = false): Promise<Harness> {
     const drive = new GoogleDriveAdapter({ type: 'oauth', clientId: 'synthetic-client', clientSecret: 'synthetic-secret', refreshToken: 'synthetic-refresh' }, { fetch: google.fetch, appOrigin: origin, now: clock });
     const uploads = new UploadService({ db: app.db, drive, cipher: new SessionCipher(new Map([[1, Buffer.alloc(32, 31)]]), 1), instanceId: INSTANCE, clock: dbClock });
     const shareCreation = new ShareCreationService({ store: app.store, drive, rootFolderId: root, instanceId: INSTANCE });
-    server.on('request', createApp({ appOrigin: origin, auth, uploads, shareCreation, staticDir: resolve('dist/web'), isReady: () => true }));
+    const registry = new EnvDriveRegistry(drive);
+    const accounts = new GoogleAccountsStore(app.db, new SecretCipher(new Map([[1, Buffer.alloc(32, 31)]]), 1), {
+      envAccountConfigured: true, envWebClient: { clientId: 'synthetic-client', clientSecret: 'synthetic-secret' },
+    });
+    const oauth = new GoogleOAuthService(accounts, { connect: async () => { throw new Error('OAuth outside env-only regression'); } }, { appOrigin: origin, fetch: google.fetch });
+    server.on('request', createApp({ appOrigin: origin, auth, uploads, shareCreation, driveRegistry: registry,
+      googleAccounts: { store: accounts, oauth, registry, fetch: google.fetch, envAccount: () => ({
+        id: 'env', email: 'env@example.test', displayName: 'Environment', status: 'active', isDefault: true,
+        rootFolderId: root, shareCount: app.db.listShares().length, quota: null,
+      }) }, staticDir: resolve('dist/web'), isReady: () => true }));
   }
   const app: Harness = {
     origin, db, store: new ShareCreationStore(db, dbClock), google,
@@ -184,6 +197,11 @@ async function login(page: Page, app: Harness) {
   await page.getByRole('button', { name: 'Đăng nhập Admin', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Tạo link mới' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Tạo link chia sẻ', exact: true })).toBeEnabled();
+  // Single env identity retains automatic/manual choices without an account picker.
+  await expect(page.getByLabel('Tài khoản Google lưu file')).toHaveCount(0);
+  await expect(page.getByText('Biến môi trường', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tắt env@example.test', exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('Bí mật ứng dụng (Client Secret)')).toHaveCount(0);
 }
 async function session(page: Page, app: Harness) {
   const response = await page.request.post(`${app.origin}/api/auth/login`, { headers: { Origin: app.origin }, data: { password: PASSWORD } });
@@ -234,7 +252,7 @@ test('default auto: Unicode child metadata, verification gate, locked form and u
   const sent = page.waitForRequest((req) => req.method() === 'POST' && req.url().endsWith('/api/admin/shares'));
   await page.getByRole('button', { name: 'Tạo link chia sẻ', exact: true }).click();
   const request = await sent;
-  expect(request.postDataJSON()).toEqual({ title, folderMode: 'auto', maxFileBytes: 10 * 1024 ** 3, passcode: 'qa-pin-4826' });
+  expect(request.postDataJSON()).toEqual({ title, folderMode: 'auto', maxFileBytes: 10 * 1024 ** 3, passcode: 'qa-pin-4826', accountId: 'env' });
   const key = request.headers()['idempotency-key'];
   expect(key).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   await expect.poll(() => app.google.folderPosts.length).toBe(1);
@@ -276,7 +294,7 @@ for (const value of [MANUAL, `https://drive.google.com/drive/u/0/folders/${MANUA
     await expect(page.getByLabel('Google Drive Folder ID / URL')).toHaveValue(value);
     const sent = page.waitForRequest((req) => req.method() === 'POST' && req.url().endsWith('/api/admin/shares'));
     await page.getByRole('button', { name: 'Tạo link chia sẻ', exact: true }).click();
-    expect((await sent).postDataJSON()).toEqual({ title: 'Manual / legacy title', folderMode: 'manual', folderId: MANUAL, maxFileBytes: 10 * 1024 ** 3 });
+    expect((await sent).postDataJSON()).toEqual({ title: 'Manual / legacy title', folderMode: 'manual', folderId: MANUAL, maxFileBytes: 10 * 1024 ** 3, accountId: 'env' });
     await expect(page.getByText(SUCCESS, { exact: true })).toBeVisible();
     expect(app.google.folderPosts).toEqual([]);
     expect(app.google.allocations).toBe(0);
@@ -499,6 +517,7 @@ test('v2 migration and reopen preserve legacy share/upload; legacy destination a
       { version: 1, applied_at: '2026-11-01T00:00:00.000Z' },
       { version: 2, applied_at: '2026-11-01T00:00:00.000Z' },
       { version: 3, applied_at: expect.any(String) },
+      { version: 4, applied_at: expect.any(String) },
     ]);
     await upload(page, app, 'legacy-share');
     expect(app.google.uploadPosts[0].parents).toEqual([MANUAL]);

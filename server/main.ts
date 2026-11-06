@@ -9,13 +9,18 @@ import { UploaderDatabase } from './db.js';
 import { DashboardStore } from './dashboard-store.js';
 import { DriveStatusCache } from './drive-status.js';
 import { UploadTelemetryStore } from './upload-telemetry.js';
-import { GoogleDriveAdapter, googleCredentialsFromEnv } from './google.js';
+import { DbDriveRegistry, EnvDriveRegistry } from './drive-registry.js';
+import { GoogleAccountsStore } from './google-accounts-store.js';
+import { GoogleAccountProvisioningService } from './google-account-provisioning.js';
+import { GoogleOAuthService } from './google-oauth.js';
+import { SecretCipher } from './secret-cipher.js';
 import { reconcileUploads } from './reconcile.js';
 import { validateOrigin } from './security.js';
 import { SessionCipher } from './upload-store.js';
 import { UploadService } from './uploads.js';
 import { ShareCreationStore } from './share-creation-store.js';
 import { ShareCreationService } from './share-creation.js';
+import { ShareAccountChangeService } from './share-account-change.js';
 
 export function configuredPort(value: string | undefined): number {
   if (value === undefined) return 3000;
@@ -62,6 +67,12 @@ export async function startServer(options: {
 }
 
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  // Empty optional Google values are absent, including placeholders from existing env files.
+  env = { ...env };
+  for (const name of ['DRIVE_FOLDER_ID', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN',
+    'GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY', 'GOOGLE_WEB_CLIENT_ID', 'GOOGLE_WEB_CLIENT_SECRET']) {
+    if (env[name] !== undefined && !env[name]?.trim()) delete env[name];
+  }
   const port = configuredPort(env.PORT);
   const appOrigin = validateOrigin(env.APP_ORIGIN ?? '');
   const encodedKey = env.UPLOAD_URL_ENCRYPTION_KEY ?? '';
@@ -70,7 +81,15 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   if (key.length !== 32 || (!/^[a-fA-F0-9]{64}$/u.test(encodedKey) && key.toString('base64') !== encodedKey)) throw new TypeError('Invalid encryption key');
   if (!env.DATABASE_PATH || env.DATABASE_PATH === ':memory:') throw new TypeError('Persistent DATABASE_PATH required');
   const folderId = env.DRIVE_FOLDER_ID;
-  if (!folderId || !/^[A-Za-z0-9_-]{1,200}$/u.test(folderId)) throw new TypeError('Invalid DRIVE_FOLDER_ID');
+  const legacyKeys = ['DRIVE_FOLDER_ID', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN',
+    'GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY'] as const;
+  // Absence enables setup; a supplied but incomplete legacy configuration must never silently fall back.
+  const hasEnvAccount = legacyKeys.some(name => env[name] !== undefined);
+  if (hasEnvAccount && (!folderId || !/^[A-Za-z0-9_-]{1,200}$/u.test(folderId))) throw new TypeError('Invalid DRIVE_FOLDER_ID');
+  const webClientId = env.GOOGLE_WEB_CLIENT_ID, webClientSecret = env.GOOGLE_WEB_CLIENT_SECRET;
+  if ((webClientId !== undefined || webClientSecret !== undefined) && (!webClientId?.trim() || !webClientSecret?.trim())) {
+    throw new TypeError('Incomplete Google Web client configuration');
+  }
   const databasePath = resolve(env.DATABASE_PATH);
   mkdirSync(dirname(databasePath), { recursive: true });
   // Construction applies all schema migrations before services can access the DB.
@@ -78,17 +97,49 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   let driveStatus: DriveStatusCache | undefined;
   try {
     const auth = new AuthService({ shares: db, adminPassword: env.ADMIN_PASSWORD, sessionPepper: env.SESSION_PEPPER });
-    const drive = new GoogleDriveAdapter(googleCredentialsFromEnv(env), { appOrigin });
+    const oauthKeys = ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'] as const;
+    const serviceKeys = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY'] as const;
+    const hasOauth = oauthKeys.some(name => env[name] !== undefined);
+    const hasService = serviceKeys.some(name => env[name] !== undefined);
+    if ((hasOauth && (!oauthKeys.every(name => env[name]?.trim()) || hasService))
+      || (hasService && !serviceKeys.every(name => env[name]?.trim()))) throw new TypeError('Incomplete Google Drive configuration');
+    const drive = hasEnvAccount ? EnvDriveRegistry.fromEnv(env, { appOrigin }).forAccount(null) : undefined;
+    const store = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, key]]), 1), {
+      envAccountConfigured: hasEnvAccount, envWebClient: { clientId: webClientId, clientSecret: webClientSecret },
+    });
+    const driveRegistry = new DbDriveRegistry(store, drive, { appOrigin });
     const instanceId = env.UPLOADER_INSTANCE_ID ?? 'team-uploader';
-    const uploads = new UploadService({ db, drive, cipher: new SessionCipher(new Map([[1, key]]), 1), instanceId });
-    const shareCreation = new ShareCreationService({ store: new ShareCreationStore(db), drive, rootFolderId: folderId, instanceId });
+    const oauth = new GoogleOAuthService(store, new GoogleAccountProvisioningService(store, { instanceId }), { appOrigin });
+    const uploads = new UploadService({ db, driveRegistry, cipher: new SessionCipher(new Map([[1, key]]), 1), instanceId });
+    const shareCreation = new ShareCreationService({ store: new ShareCreationStore(db, undefined, () => store.getClientId()), registry: driveRegistry,
+      rootFolderId: folderId, instanceId });
+    const shareAccountChange = new ShareAccountChangeService({ db, registry: driveRegistry, rootFolderId: folderId, instanceId });
     const telemetry = new UploadTelemetryStore();
     const dashboard = new DashboardStore(db, { telemetry });
-    const status = driveStatus = new DriveStatusCache({ drive, defaultFolderId: folderId, shares: db });
-    let provisionedUntil = 0;
+    const status = driveStatus = new DriveStatusCache({ registry: driveRegistry, defaultFolderId: folderId, shares: db,
+      defaultAccountId: () => store.getDefaultAccountId() ?? undefined,
+      accounts: () => {
+        // Include the current client revision: cached success must not survive a client change.
+        let client: ReturnType<GoogleAccountsStore['getClient']>;
+        try { client = store.getClient(); } catch { /* Fail closed without leaking cipher failures. */ }
+        const accounts = store.listAccounts().map(account => {
+          const row = store.getAccount(account.id)!;
+          return { id: row.id, rootFolderId: row.root_folder_id,
+            revision: JSON.stringify([row.updated_at, client?.source, client?.updatedAt, client?.clientId]),
+            usable: row.status === 'active' && client?.clientId === row.oauth_client_id };
+        });
+        if (drive && folderId) accounts.unshift({ id: 'env', rootFolderId: folderId, revision: 'env', usable: true });
+        return accounts;
+      },
+    });
     let stopping = false;
-    const app = createApp({ appOrigin, auth, uploads, shareCreation, telemetry, dashboard, driveStatus: status,
-      isReady: () => !stopping && Date.now() < provisionedUntil });
+    const app = createApp({ appOrigin, auth, uploads, shareCreation, shareAccountChange, driveRegistry, telemetry, dashboard, driveStatus: status,
+      googleAccounts: { store, oauth, registry: driveRegistry, driveStatus: status, envAccount: drive && folderId ? () => ({
+        id: 'env', email: 'env', displayName: 'Environment', status: 'active', isDefault: false,
+        rootFolderId: folderId, shareCount: (db.connection.prepare('SELECT count(*) AS count FROM shares WHERE account_id IS NULL').get() as { count: number }).count,
+        quota: status.getQuota('env'),
+      }) : undefined },
+      isReady: () => !stopping && status.isReady() });
     const runtime = await startServer({ app, port, close: async () => {
       await status.close();
       db.close();
@@ -96,11 +147,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       const active = db.connection.prepare('SELECT DISTINCT share_id FROM uploads WHERE reserved_bytes > 0 AND share_id IS NOT NULL LIMIT 100')
         .all() as { share_id: string }[];
       // Folder probes are bounded/single-flight in the cache, never a prerequisite for reconcile.
-      void status.refresh(active.map(row => row.share_id)).then(() => {
-        const snapshot = status.getStatus({});
-        provisionedUntil = snapshot.state === 'connected' && snapshot.checkedAt
-          ? Date.parse(snapshot.checkedAt) + 120_000 : 0;
-      }).catch(() => { provisionedUntil = 0; });
+      void status.refresh(active.map(row => row.share_id)).catch(() => { /* Cached checks expire fail-closed. */ });
       await reconcileUploads({ service: uploads });
     } });
     const stop = () => {

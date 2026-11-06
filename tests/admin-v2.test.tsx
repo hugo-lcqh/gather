@@ -11,6 +11,8 @@ const sender = (key: string): UploaderSummary => ({ uploaderKey: key, identityKi
 const upload = (id: string, observed: AdminMonitoredUploadDto['observed']): AdminMonitoredUploadDto => ({ id, shareId: 'share-1', uploaderKey: 'session:a', uploaderName: 'An', name: `${id}.jpg`, mimeType: 'image/jpeg', sizeBytes: 100, state: 'ready', googleOffset: 0, createdAt: now, completedAt: null, lastErrorCode: null, observed });
 function fixture() {
   const api = new ApiClient();
+  vi.spyOn(api, 'getGoogleClient').mockResolvedValue({ configured: false, source: null, clientIdHint: null, redirectUri: 'https://gather.example/api/admin/google/callback' });
+  vi.spyOn(api, 'listGoogleAccounts').mockResolvedValue({ accounts: [] });
   vi.spyOn(api, 'listShares').mockResolvedValue({ shares: [{ id: 'share-1', slug: 'studio', title: 'Studio', folderId: 'folder_123', active: true, requiresPasscode: false, createdAt: now, expiresAt: null, maxFileBytes: 1000 }] });
   vi.spyOn(api, 'getAnalytics').mockResolvedValue(analytics);
   vi.spyOn(api, 'listUploaders').mockResolvedValue({ generatedAt: now, uploaders: [sender('session:a'), sender('session:b')], nextCursor: 'page2' });

@@ -9,9 +9,12 @@ import type { GoogleDriveAdapter, UploadMetadata } from './google.js';
 import { createRateLimiter, originGuard } from './security.js';
 import { ShareCreationError } from './share-creation.js';
 import type { ShareCreationService } from './share-creation.js';
+import { ShareAccountChangeError } from './share-account-change.js';
+import type { ShareAccountChangeService } from './share-account-change.js';
+import type { DriveOperation } from './drive-registry.js';
 import { SessionCipher, adminShareDto, adminUploadDto, shareDto, uploadDto } from './upload-store.js';
 import { CHUNK_SIZE_BYTES, ContractValidationError, completeUploadRequestSchema, createShareRequestSchema,
-  idempotencyKeySchema, memberUploadRequestSchema, unlockShareRequestSchema, updateShareRequestSchema, uuidV4Schema } from '../shared/contracts.js';
+  changeShareAccountRequestSchema, idempotencyKeySchema, memberUploadRequestSchema, unlockShareRequestSchema, updateShareRequestSchema, uuidV4Schema } from '../shared/contracts.js';
 import type { ErrorCode, UploadSessionResponse } from '../shared/contracts.js';
 
 export type UploadDrive = Pick<GoogleDriveAdapter, 'checkFolderAccess' | 'generateFileId' | 'createResumableUploadSession' | 'verifyFile'>;
@@ -37,12 +40,13 @@ class AllocationRateLimit {
   }
 }
 export interface UploadServiceOptions {
-  db: UploaderDatabase; drive: UploadDrive; cipher: SessionCipher; instanceId: string;
+  db: UploaderDatabase; drive?: UploadDrive; cipher: SessionCipher; instanceId: string;
+  driveRegistry?: { forAccount(accountId: string | null, operation?: DriveOperation): UploadDrive };
   clock?: () => Date; admission?: AdmissionLimits;
 }
 export class UploadService {
   readonly db: UploaderDatabase;
-  readonly drive: UploadDrive;
+  private readonly driveRegistry: { forAccount(accountId: string | null, operation?: DriveOperation): UploadDrive };
   readonly cipher: SessionCipher;
   readonly instanceId: string;
   private readonly clock: () => Date;
@@ -52,7 +56,14 @@ export class UploadService {
   private readonly createRequests = new AllocationRateLimit(300, 60_000);
   constructor(options: UploadServiceOptions) {
     if (!/^[A-Za-z0-9_-]{1,200}$/u.test(options.instanceId)) throw new TypeError('Invalid uploader instance ID');
-    this.db = options.db; this.drive = options.drive; this.cipher = options.cipher;
+    const envDrive = options.drive;
+    if (!options.driveRegistry && !envDrive) throw new TypeError('Missing Drive provider');
+    // Legacy constructor injection is env-only, never a fallback for a saved DB account.
+    this.driveRegistry = options.driveRegistry ?? { forAccount(accountId) {
+      if (accountId !== null) throw new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE');
+      return envDrive!;
+    } };
+    this.db = options.db; this.cipher = options.cipher;
     this.instanceId = options.instanceId; this.clock = options.clock ?? (() => new Date());
     this.admission = options.admission ?? {};
   }
@@ -63,10 +74,18 @@ export class UploadService {
     if (share.expires_at && share.expires_at <= this.clock().toISOString()) throw new UploadError(410, 'SHARE_EXPIRED');
     return share;
   }
+  /** Compatibility for env-only manual share creation; upload operations use their saved identity. */
+  get drive(): UploadDrive { return this.driveRegistry.forAccount(null); }
+  driveForUpload(upload: UploadRecord): UploadDrive {
+    // Legacy member-only rows have no trustworthy destination. Do not infer one from env/share.
+    if (!upload.folder_id) throw new UploadError(409, 'CONFLICT');
+    // Registry's default is verify (including disabled accounts); preserve the
+    // one-argument resolver contract used by existing reconciliation providers.
+    return this.driveRegistry.forAccount(upload.account_id);
+  }
   metadata(upload: UploadRecord): UploadMetadata {
-    const share = upload.share_id ? this.db.getShare(upload.share_id) : undefined;
-    if (!share || !upload.drive_file_id) throw new UploadError(409, 'CONFLICT');
-    return { folderId: share.folder_id, fileId: upload.drive_file_id, name: upload.file_name,
+    if (!upload.folder_id || !upload.drive_file_id) throw new UploadError(409, 'CONFLICT');
+    return { folderId: upload.folder_id, fileId: upload.drive_file_id, name: upload.file_name,
       mimeType: upload.mime_type, sizeBytes: upload.file_size, uploadId: upload.id, instanceId: this.instanceId };
   }
   session(upload: UploadRecord): UploadSessionResponse {
@@ -91,6 +110,9 @@ export class UploadService {
       const record = this.db.createUpload({ id: allocationId, share_id: share.id, sender_id: sender,
         idempotency_key: idempotencyKeySchema.parse(key), uploader_name: input.uploaderName,
         file_name: input.name, file_size: input.sizeBytes, mime_type: input.mimeType }, this.admission);
+      // Check the saved destination under admission's write lock. Ready replays only
+      // return an existing capability, so disabling an account must not block them.
+      if (record.status === 'allocating') this.driveRegistry.forAccount(record.account_id, 'create');
       if (record.id === allocationId && sender) {
         senderBucket = this.senderAllocations.check(sender, now);
         shareBucket = this.shareAllocations.check(share.id, now);
@@ -111,11 +133,12 @@ export class UploadService {
     let claimed = this.db.updateUpload(upload.id, 'allocating', 'initiating');
     if (!claimed) return { id: upload.id, state: 'initiating' as const, retryAfterMs: 2000 };
     try {
-      const fileId = await this.drive.generateFileId();
+      const drive = this.driveRegistry.forAccount(claimed.account_id, 'create');
+      const fileId = await drive.generateFileId();
       claimed = this.db.updateUpload(upload.id, 'initiating', 'initiating', { drive_file_id: fileId });
       if (!claimed) throw new UploadError(409, 'CONFLICT');
       const metadata = this.metadata(claimed);
-      const session = await this.drive.createResumableUploadSession(metadata);
+      const session = await drive.createResumableUploadSession(metadata);
       if (session.fileId !== fileId) throw new UploadError(409, 'UPLOAD_MISMATCH');
       const ready = this.db.updateUpload(upload.id, 'initiating', 'ready', this.cipher.encrypt(claimed, session.uploadUrl));
       if (!ready) throw new UploadError(409, 'CONFLICT');
@@ -138,7 +161,7 @@ export class UploadService {
     const verifying = this.db.updateUpload(id, upload.status, 'verifying');
     if (!verifying) throw new UploadError(409, 'CONFLICT');
     try {
-      await this.drive.verifyFile(this.metadata(verifying));
+      await this.driveForUpload(verifying).verifyFile(this.metadata(verifying));
       const completed = this.db.updateUpload(id, 'verifying', 'completed');
       if (!completed) throw new UploadError(409, 'CONFLICT');
       return uploadDto(completed);
@@ -161,9 +184,16 @@ export class UploadService {
 /** Mount at /api. All endpoints are metadata-only JSON, never multipart or media PUTs. */
 export function createUploadsRouter(options: {
   service: UploadService; auth: AuthService; appOrigin: string; shareCreation?: Pick<ShareCreationService, 'create'>;
+  shareAccountChange?: Pick<ShareAccountChangeService, 'change'>;
+  driveRegistry?: { forAccount(accountId: string | null, operation?: DriveOperation): Pick<UploadDrive, 'checkFolderAccess'> };
 }): Router {
-  const { service, auth, appOrigin, shareCreation } = options;
+  const { service, auth, appOrigin, shareCreation, shareAccountChange, driveRegistry } = options;
   const db = service.db;
+  const adminDto = (share: ShareRecord) => {
+    const account = share.account_id ? db.connection.prepare('SELECT email FROM google_accounts WHERE id = ?')
+      .get(share.account_id) as { email: string } | undefined : undefined;
+    return adminShareDto(share, account?.email ?? null);
+  };
   const router = Router();
   router.use(originGuard(appOrigin));
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
@@ -184,7 +214,7 @@ export function createUploadsRouter(options: {
   const admin = auth.requireAdmin();
   const unlockLimit = createRateLimiter({ limit: 5 });
   const shareCreateLimit = createRateLimiter({ limit: 5, windowMs: 60_000 });
-  router.get('/admin/shares', admin, (_req, res) => res.json({ shares: db.listShares().map(adminShareDto) }));
+  router.get('/admin/shares', admin, (_req, res) => res.json({ shares: db.listShares().map(adminDto) }));
   router.post('/admin/shares', admin, shareCreateLimit, async (req, res) => {
     const input = createShareRequestSchema.parse(req.body);
     // Inspect raw headers as Node may combine duplicate header values into one string.
@@ -195,16 +225,25 @@ export function createUploadsRouter(options: {
     if (input.folderMode === 'auto' || key !== undefined) {
       if (!shareCreation) throw new UploadError(503, 'DRIVE_UNAVAILABLE', true);
       const share = await shareCreation.create(input, key!);
-      res.status(201).json(adminShareDto(share));
+      res.status(201).json(adminDto(share));
       return;
     }
-    // Legacy manual clients without a key retain their non-idempotent workflow.
-    await service.drive.checkFolderAccess(input.folderId);
+    // Legacy manual clients without a key retain their env-only workflow, even
+    // when a DB account is default. Manual folder IDs are never accepted for DB accounts.
+    if (input.accountId !== undefined && input.accountId !== 'env') throw new UploadError(400, 'INVALID_REQUEST');
+    const drive = driveRegistry ? driveRegistry.forAccount(null, 'create') : service.drive;
+    await drive.checkFolderAccess(input.folderId);
     const share = db.createShare({ title: input.title, folder_id: input.folderId,
       passcode_hash: input.passcode === undefined ? null : await hashPin(input.passcode),
       ...(input.maxFileBytes === undefined ? {} : { max_file_bytes: input.maxFileBytes }),
       ...(input.expiresAt === undefined ? {} : { expires_at: input.expiresAt }) });
-    res.status(201).json(adminShareDto(share));
+    res.status(201).json(adminDto(share));
+  });
+  router.post('/admin/shares/:id/account', admin, async (req, res) => {
+    const input = changeShareAccountRequestSchema.parse(req.body);
+    if (!shareAccountChange) throw new UploadError(503, 'DRIVE_UNAVAILABLE', true);
+    const share = await shareAccountChange.change(uuidV4Schema.parse(id(req)), input);
+    res.json(adminDto(share));
   });
   router.patch('/admin/shares/:id', admin, async (req, res) => {
     const input = updateShareRequestSchema.parse(req.body);
@@ -216,7 +255,7 @@ export function createUploadsRouter(options: {
     if (input.passcode !== undefined) patch.passcode_hash = input.passcode === null ? null : await hashPin(input.passcode);
     const share = db.updateShare(id(req), patch);
     if (!share) throw new UploadError(404, 'NOT_FOUND');
-    res.json(adminShareDto(share));
+    res.json(adminDto(share));
   });
   router.delete('/admin/shares/:id', admin, (req, res) => {
     completeUploadRequestSchema.parse(req.body);
@@ -266,6 +305,7 @@ export function createUploadsRouter(options: {
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     let mapped = new UploadError(503, 'DRIVE_UNAVAILABLE', true);
     if (error instanceof UploadError || error instanceof ShareCreationError) mapped = error;
+    else if (error instanceof ShareAccountChangeError) mapped = new UploadError(error.status, error.code);
     else if (error instanceof ContractValidationError || error instanceof RangeError) mapped = new UploadError(400, 'INVALID_REQUEST');
     else if (error instanceof DatabaseConflictError) mapped = new UploadError(error.code === 'CAPACITY_EXCEEDED' ? 429 : error.code === 'NOT_FOUND' ? 404 : 409, error.code, error.code === 'CAPACITY_EXCEEDED');
     else if (error instanceof GoogleDriveError) {

@@ -44,6 +44,21 @@ export interface DriveFolderExpectation {
   instanceId: string;
 }
 
+/** Root IDs and markers are allocated/persisted before any Google POST. */
+export interface DriveAppRootExpectation {
+  folderId: string;
+  requestId: string;
+  instanceId: string;
+}
+
+export interface GoogleAboutUser {
+  user: { permissionId: string; emailAddress: string; displayName: string };
+  storageQuota: { limit: string | null; usage: string | null };
+}
+
+/** Internal machine reasons only; never pass upstream descriptions or responses to hooks. */
+export type GoogleAuthFailureReason = 'invalid_grant' | 'invalid_client' | 'unauthorized_client';
+
 export interface DriveFileMetadata {
   id: string;
   name: string;
@@ -99,12 +114,15 @@ export class GoogleDriveAdapter {
   private token?: { value: string; expiresAt: number };
   private refreshing?: Promise<string>;
   private authInvalid = false;
+  private readonly onAuthFailure?: (reason: GoogleAuthFailureReason) => void | Promise<void>;
 
   constructor(private readonly credentials: GoogleCredentials, options: {
     fetch?: typeof fetch;
     now?: () => number;
     appOrigin?: string;
+    onAuthFailure?: (reason: GoogleAuthFailureReason) => void | Promise<void>;
   } = {}) {
+    this.onAuthFailure = options.onAuthFailure;
     this.fetcher = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
     if (options.appOrigin) {
@@ -154,6 +172,13 @@ export class GoogleDriveAdapter {
     if (!response.ok) {
       if (response.status === 400 || response.status === 401) {
         this.authInvalid = true;
+        // Preserve the local fail-closed latch for all 400/401s, but persist reauth
+        // only for recognized credential failures, never arbitrary upstream text.
+        let reason: unknown;
+        try { reason = (await this.json(response)).error; } catch { /* Safe error below. */ }
+        if (reason === 'invalid_grant' || reason === 'invalid_client' || reason === 'unauthorized_client') {
+          try { await this.onAuthFailure?.(reason); } catch { /* A hook must not leak its error or replace the auth failure. */ }
+        }
         throw new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE');
       }
       throw new GoogleDriveError('DRIVE_UNAVAILABLE', response.status === 429 || response.status >= 500);
@@ -217,6 +242,27 @@ export class GoogleDriveAdapter {
     return { folderId, ownerPermissionId: owner, storageQuota: object(about.storageQuota) };
   }
 
+  /** Uses only drive.file; quota stays decimal text (missing/unlimited is not zero). */
+  async getAboutUser(): Promise<GoogleAboutUser> {
+    const about = await this.get('about', 'user(emailAddress,displayName,permissionId),storageQuota(limit,usage)');
+    const user = object(about.user);
+    const quota = about.storageQuota === undefined ? {} : object(about.storageQuota);
+    if (typeof user.permissionId !== 'string' || !validId(user.permissionId)
+      || typeof user.emailAddress !== 'string' || !user.emailAddress.trim() || user.emailAddress.length > 320
+      || typeof user.displayName !== 'string' || user.displayName.length > 200) {
+      throw new GoogleDriveError('DRIVE_UNAVAILABLE');
+    }
+    const bytes = (value: unknown): string | null => {
+      if (value === undefined || value === null) return null;
+      if (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(value)) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
+      return value;
+    };
+    return {
+      user: { permissionId: user.permissionId, emailAddress: user.emailAddress, displayName: user.displayName },
+      storageQuota: { limit: bytes(quota.limit), usage: bytes(quota.usage) },
+    };
+  }
+
   async generateFileId(): Promise<string> {
     const data = await this.json(await this.request(`${API}/files/generateIds?count=1&space=drive&type=files`));
     if (!Array.isArray(data.ids) || data.ids.length !== 1 || !validId(data.ids[0])) {
@@ -269,6 +315,47 @@ export class GoogleDriveAdapter {
       if ((await this.json(response)).id !== expected.folderId) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
     } catch (error) {
       // A concurrent/replayed POST may conflict, but is not success until verified.
+      if (!(error instanceof GoogleDriveError) || error.httpStatus !== 409) throw error;
+    }
+    return verify(await lookup());
+  }
+
+  /** Recover only the persisted root ID; never search by name or allocate a replacement. */
+  async createAppRootFolder(expected: DriveAppRootExpectation): Promise<{ folderId: string }> {
+    if (!expected || ![expected.folderId, expected.requestId, expected.instanceId].every(validId)) {
+      throw new GoogleDriveError('INVALID_FOLDER');
+    }
+    const about = await this.get('about', 'user(permissionId)');
+    const ownerPermissionId = object(about.user).permissionId;
+    if (typeof ownerPermissionId !== 'string' || !validId(ownerPermissionId)) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
+    const lookup = () => this.get(`files/${expected.folderId}`,
+      'id,name,mimeType,trashed,owners(permissionId),driveId,capabilities(canAddChildren),appProperties');
+    const verify = (folder: Json): { folderId: string } => {
+      if (folder.id !== expected.folderId || folder.name !== 'Gather Uploads' || folder.mimeType !== FOLDER_MIME
+        || folder.trashed !== false || folder.driveId !== undefined
+        || !Array.isArray(folder.owners) || !folder.owners.some(owner => hasProperty(owner, 'permissionId', ownerPermissionId))
+        || !hasProperty(folder.capabilities, 'canAddChildren', true)
+        || !hasProperty(folder.appProperties, 'uploaderRootRequestId', expected.requestId)
+        || !hasProperty(folder.appProperties, 'uploaderInstanceId', expected.instanceId)) {
+        throw new GoogleDriveError('FOLDER_MISMATCH');
+      }
+      return { folderId: expected.folderId };
+    };
+    let existing: Json | undefined;
+    try { existing = await lookup(); }
+    catch (error) {
+      if (!(error instanceof GoogleDriveError) || error.httpStatus !== 404) throw error;
+    }
+    if (existing) return verify(existing);
+    try {
+      const response = await this.request(`${API}/files?fields=id`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        // No explicit parent: Google places this folder in the identity's My Drive.
+        body: JSON.stringify({ id: expected.folderId, name: 'Gather Uploads', mimeType: FOLDER_MIME,
+          appProperties: { uploaderRootRequestId: expected.requestId, uploaderInstanceId: expected.instanceId } }),
+      });
+      if ((await this.json(response)).id !== expected.folderId) throw new GoogleDriveError('DRIVE_UNAVAILABLE');
+    } catch (error) {
       if (!(error instanceof GoogleDriveError) || error.httpStatus !== 409) throw error;
     }
     return verify(await lookup());

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,6 +61,24 @@ function insertCreationRequest(connection: Database.Database, overrides: Record<
   const record = creationRequest(overrides);
   connection.prepare(`INSERT INTO share_creation_requests (${Object.keys(record).join(',')})
     VALUES (${Object.keys(record).map((key) => `@${key}`).join(',')})`).run(record);
+  return { ...record, account_id: null };
+}
+
+function v4Rows(table: string, rows: unknown[]): unknown[] {
+  return rows.map((row) => ({ ...(row as object),
+    ...(['shares', 'uploads', 'share_creation_requests'].includes(table) ? { account_id: null } : {}),
+    ...(table === 'uploads' ? { folder_id: 'drive_folder' } : {}),
+  }));
+}
+function account(overrides: Record<string, unknown> = {}, connection = db.connection) {
+  const record = {
+    id: SENDER_ID, email: 'alice@example.test', display_name: 'Alice', permission_id: 'permission-1',
+    oauth_client_id: 'web-client', root_folder_id: 'allocated_root', root_folder_request_id: SENDER_ID,
+    token_ciphertext: 'encrypted', token_iv: 'iv', token_tag: 'tag', key_version: 1,
+    status: 'active', is_default: 0, created_at: NOW, updated_at: NOW, ...overrides,
+  };
+  connection.prepare(`INSERT INTO google_accounts (${Object.keys(record).join(',')})
+    VALUES (${Object.keys(record).map((key) => `@${key}`).join(',')})`).run(record);
   return record;
 }
 
@@ -98,14 +116,14 @@ describe('SQLite initialization and migrations', () => {
     expect(db.connection.pragma('busy_timeout', { simple: true })).toBe(5000);
     db.migrate();
     expect(db.connection.prepare('SELECT * FROM schema_migrations ORDER BY version').all())
-      .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }]);
+      .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }, { version: 4, applied_at: NOW }]);
     share();
     const other = new UploaderDatabase(join(directory, 'test.sqlite'));
     try { expect(other.getShare('share-1')?.title).toBe('Team media'); }
     finally { other.close(); }
   });
   it('fails closed on newer schema versions', () => {
-    db.connection.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(4, NOW);
+    db.connection.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(5, NOW);
     expect(() => new UploaderDatabase(join(directory, 'test.sqlite'))).toThrow('Unsupported database schema version');
   });
   it('preserves v1 records, references, constraints and reservations through migration and reopen', () => {
@@ -121,9 +139,9 @@ describe('SQLite initialization and migrations', () => {
     try {
       migrated.migrate();
       expect(migrated.connection.prepare('SELECT * FROM uploads ORDER BY id').all())
-        .toEqual(uploads.map((row) => ({ ...(row as object), sender_id: null })));
+        .toEqual(uploads.map((row) => ({ ...(row as object), sender_id: null, account_id: null, folder_id: 'drive_folder' })));
       expect(migrated.reservedBytes()).toBe(200);
-      expect(migrated.connection.prepare('SELECT * FROM shares').all()).toEqual(shares);
+      expect(migrated.connection.prepare('SELECT * FROM shares').all()).toEqual(shares.map((row) => ({ ...(row as object), account_id: null })));
       expect(migrated.connection.prepare('SELECT * FROM members').all()).toEqual(members);
       expect(migrated.connection.prepare('SELECT * FROM audit_events').all()).toEqual(audit);
       expect(migrated.connection.pragma('foreign_key_check')).toEqual([]);
@@ -145,8 +163,8 @@ describe('SQLite initialization and migrations', () => {
     const reopened = new UploaderDatabase(path);
     try {
       expect(reopened.connection.prepare('SELECT * FROM uploads ORDER BY id').all())
-        .toEqual(uploads.map((row) => ({ ...(row as object), sender_id: null })));
-      expect(reopened.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+        .toEqual(uploads.map((row) => ({ ...(row as object), sender_id: null, account_id: null, folder_id: 'drive_folder' })));
+      expect(reopened.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
     } finally { reopened.close(); }
   });
   it('upgrades v2 additively, preserves all records and schema, and reopens without rerunning migration 3', () => {
@@ -163,10 +181,16 @@ describe('SQLite initialization and migrations', () => {
     let request: ReturnType<typeof creationRequest>;
     try {
       for (const [index, table] of tables.entries()) {
-        expect(migrated.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows[index]);
+        expect(migrated.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(v4Rows(table, rows[index]!));
       }
       for (const row of schema as { type: string; name: string; sql: string }[]) {
-        expect(migrated.connection.prepare('SELECT type,name,sql FROM sqlite_master WHERE name = ?').get(row.name)).toEqual(row);
+        const actual = migrated.connection.prepare('SELECT type,name,sql FROM sqlite_master WHERE name = ?').get(row.name);
+        if (row.name === 'shares' || row.name === 'uploads') {
+          expect(actual).toMatchObject({ type: row.type, name: row.name });
+          for (const line of row.sql.split('\n').filter((line) => line.includes('CHECK') || line.includes('REFERENCES'))) {
+            expect((actual as { sql: string }).sql).toContain(line.trim());
+          }
+        } else expect(actual).toEqual(row);
       }
       expect(migrated.connection.pragma('foreign_key_check')).toEqual([]);
       expect(migrated.connection.pragma('table_list')).toContainEqual(expect.objectContaining({ name: 'share_creation_requests', strict: 1 }));
@@ -177,9 +201,9 @@ describe('SQLite initialization and migrations', () => {
     try {
       expect(reopened.connection.prepare('SELECT * FROM share_creation_requests').all()).toEqual([request!]);
       expect(reopened.connection.prepare('SELECT * FROM schema_migrations ORDER BY version').all())
-        .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }]);
+        .toEqual([{ version: 1, applied_at: NOW }, { version: 2, applied_at: NOW }, { version: 3, applied_at: NOW }, { version: 4, applied_at: NOW }]);
       for (const [index, table] of tables.entries()) {
-        expect(reopened.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(rows[index]);
+        expect(reopened.connection.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).toEqual(v4Rows(table, rows[index]!));
       }
     } finally { reopened.close(); }
   });
@@ -243,10 +267,148 @@ describe('SQLite initialization and migrations', () => {
   });
 });
 
+describe('v4 multi-Google schema and snapshots', () => {
+  it('upgrades v3 ready/completed records and member-only rows without inventing destinations', () => {
+    const legacy = v1Fixture();
+    legacy.exec(readFileSync(new URL('../server/schema-v2.sql', import.meta.url), 'utf8'));
+    legacy.exec(readFileSync(new URL('../server/schema-v3.sql', import.meta.url), 'utf8'));
+    legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(2, NOW);
+    legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(3, NOW);
+    legacy.prepare("UPDATE uploads SET share_id = NULL WHERE id = 'ready'").run();
+    insertCreationRequest(legacy, { folder_id: 'saved_child' });
+    const before = legacy.prepare('SELECT * FROM uploads ORDER BY id').all();
+    const requestBefore = legacy.prepare('SELECT * FROM share_creation_requests').get();
+    legacy.close();
+    const migrated = new UploaderDatabase(join(directory, 'v1.sqlite'), () => new Date(NOW));
+    try {
+      expect(migrated.connection.prepare('SELECT * FROM uploads ORDER BY id').all()).toEqual(before.map((row) => ({
+        ...(row as object), account_id: null, folder_id: (row as { share_id: string | null }).share_id ? 'drive_folder' : null,
+      })));
+      expect(migrated.connection.prepare('SELECT * FROM share_creation_requests').get()).toEqual({ ...(requestBefore as object), account_id: null });
+      expect(migrated.connection.pragma('foreign_key_check')).toEqual([]);
+      const snapshot = migrated.connection.prepare('SELECT * FROM uploads ORDER BY id').all();
+      migrated.connection.prepare("UPDATE shares SET folder_id = 'changed_after_migration'").run();
+      migrated.migrate();
+      expect(migrated.connection.prepare('SELECT * FROM uploads ORDER BY id').all()).toEqual(snapshot);
+      expect(migrated.reservedBytes()).toBe(200);
+    } finally { migrated.close(); }
+  });
+  it('rolls back all v4 DDL, backfill and version on failure and permits retry', () => {
+    const legacy = v1Fixture();
+    legacy.exec(readFileSync(new URL('../server/schema-v2.sql', import.meta.url), 'utf8'));
+    legacy.exec(readFileSync(new URL('../server/schema-v3.sql', import.meta.url), 'utf8'));
+    legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(2, NOW);
+    legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(3, NOW);
+    legacy.exec('CREATE INDEX uploads_account_status ON uploads(id)');
+    const schema = legacy.prepare('SELECT type,name,sql FROM sqlite_master ORDER BY name').all();
+    const rows = legacy.prepare('SELECT * FROM uploads ORDER BY id').all();
+    try {
+      expect(() => new UploaderDatabase(join(directory, 'v1.sqlite'))).toThrow('already exists');
+      expect(legacy.prepare('SELECT type,name,sql FROM sqlite_master ORDER BY name').all()).toEqual(schema);
+      expect(legacy.prepare('SELECT * FROM uploads ORDER BY id').all()).toEqual(rows);
+      legacy.exec('DROP INDEX uploads_account_status');
+    } finally { legacy.close(); }
+    const retried = new UploaderDatabase(join(directory, 'v1.sqlite'));
+    try { expect(retried.getUpload('ready')).toMatchObject({ folder_id: 'drive_folder', account_id: null }); }
+    finally { retried.close(); }
+  });
+  it('enforces account identity, tokens, allocated root and active-only unique default', () => {
+    for (const overrides of [
+      { id: 'env' }, { root_folder_request_id: 'invalid' }, { root_folder_id: null }, { root_folder_id: '' },
+      { status: 'deleting' }, { status: 'provisioning', root_folder_id: null }, { token_tag: null },
+      { token_ciphertext: '' }, { key_version: 0 }, { is_default: 2 }, { status: 'deleted', is_default: 1 },
+      { status: 'disabled' }, { disabled: 2 }, { disabled: null }, { disabled: 1, is_default: 1 },
+    ]) expect(() => account(overrides)).toThrow();
+    account({ is_default: 1 });
+    expect(db.connection.prepare('SELECT disabled FROM google_accounts').get()).toEqual({ disabled: 0 });
+    expect(() => account({ id: '22345678-1234-4234-8234-123456789abc' })).toThrow();
+    expect(() => account({ id: '22345678-1234-4234-8234-123456789abc', permission_id: 'permission-2', is_default: 1 })).toThrow();
+    account({ id: '22345678-1234-4234-8234-123456789abc', permission_id: 'permission-2', status: 'provisioning' });
+    db.connection.prepare(`UPDATE google_accounts SET status = 'deleted', is_default = 0,
+      token_ciphertext = NULL, token_iv = NULL, token_tag = NULL, key_version = NULL WHERE id = ?`).run(SENDER_ID);
+    expect(() => db.connection.prepare("UPDATE google_accounts SET status = 'active' WHERE id = ?").run(SENDER_ID)).toThrow();
+    expect(db.connection.pragma('foreign_key_check')).toEqual([]);
+  });
+  it('preserves historical account FKs without SET NULL and creates lookup indexes only in scope', () => {
+    account(); share();
+    db.connection.prepare('UPDATE shares SET account_id = ?').run(SENDER_ID);
+    const upload = db.createUpload(input());
+    insertCreationRequest(db.connection);
+    for (const table of ['shares', 'uploads', 'share_creation_requests']) {
+      expect(db.connection.pragma(`foreign_key_list(${table})`)).toContainEqual(
+        expect.objectContaining({ table: 'google_accounts', from: 'account_id', on_delete: 'NO ACTION' }));
+      expect(() => db.connection.prepare(`UPDATE ${table} SET account_id = 'missing'`).run()).toThrow();
+    }
+    db.connection.prepare('UPDATE share_creation_requests SET account_id = ?').run(SENDER_ID);
+    db.updateUpload(upload.id, 'allocating', 'failed');
+    db.connection.prepare(`UPDATE google_accounts SET status = 'deleted', token_ciphertext = NULL,
+      token_iv = NULL, token_tag = NULL, key_version = NULL`).run();
+    expect(db.getUpload(upload.id)).toMatchObject({ account_id: SENDER_ID, folder_id: 'drive_folder', status: 'failed' });
+    expect(() => db.connection.prepare('DELETE FROM google_accounts').run()).toThrow();
+    for (const name of ['shares_account', 'share_creation_requests_account', 'uploads_account_status', 'google_oauth_states_expiry']) {
+      expect(db.connection.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name = ?').get('index', name)).toEqual({ name });
+    }
+    for (const table of ['google_accounts', 'google_oauth_client', 'google_oauth_states']) {
+      expect(db.connection.pragma('table_list')).toContainEqual(expect.objectContaining({ name: table, strict: 1 }));
+    }
+    expect(db.connection.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'share_account_change%' OR name LIKE 'rate_limit%'").all()).toEqual([]);
+    expect(db.connection.pragma('table_info(google_accounts)')).not.toContainEqual(expect.objectContaining({ name: 'root_lease_token' }));
+    expect(db.connection.pragma('foreign_key_check')).toEqual([]);
+  });
+  it('constrains singleton client and hashed one-use OAuth state', () => {
+    const insertClient = db.connection.prepare('INSERT INTO google_oauth_client VALUES (?, ?, ?, ?, ?, ?, ?)');
+    expect(() => insertClient.run(2, 'client', 'cipher', 'iv', 'tag', 1, NOW)).toThrow();
+    expect(() => insertClient.run(1, 'client', 'cipher', 'iv', 'tag', 0, NOW)).toThrow();
+    insertClient.run(1, 'client', 'cipher', 'iv', 'tag', 1, NOW);
+    expect(() => insertClient.run(1, 'client', 'cipher', 'iv', 'tag', 1, NOW)).toThrow();
+    const insertState = db.connection.prepare('INSERT INTO google_oauth_states VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const hash of ['raw-state', 'g'.repeat(64), 'A'.repeat(64)]) {
+      expect(() => insertState.run(hash, 'b'.repeat(64), 'cipher', 'iv', 'tag', 1, NOW)).toThrow();
+      expect(() => insertState.run('a'.repeat(64), hash, 'cipher', 'iv', 'tag', 1, NOW)).toThrow();
+    }
+    insertState.run('a'.repeat(64), 'b'.repeat(64), 'cipher', 'iv', 'tag', 1, NOW);
+    expect(() => insertState.run('a'.repeat(64), 'b'.repeat(64), 'cipher', 'iv', 'tag', 1, NOW)).toThrow();
+  });
+  it('snapshots fresh share inside admission and keeps old destinations on idempotent retries', () => {
+    share(); account();
+    const other = new UploaderDatabase(join(directory, 'test.sqlite'), () => new Date(NOW));
+    try {
+      const staleShare = db.getShare('share-1');
+      const transaction = db.transaction.bind(db);
+      const hook = vi.spyOn(db, 'transaction').mockImplementationOnce((work) => {
+        other.connection.prepare("UPDATE shares SET account_id = ?, folder_id = 'folder_B' WHERE id = 'share-1'").run(SENDER_ID);
+        return transaction(work);
+      });
+      const upload = db.createUpload(input({ sender_id: SENDER_ID }));
+      hook.mockRestore();
+      expect(staleShare).toMatchObject({ account_id: null, folder_id: 'drive_folder' });
+      expect(upload).toMatchObject({ account_id: SENDER_ID, folder_id: 'folder_B' });
+      other.connection.prepare("UPDATE shares SET account_id = NULL, folder_id = 'folder_C'").run();
+      expect(db.createUpload(input({ sender_id: SENDER_ID }))).toEqual(upload);
+      expect(() => db.createUpload(input({ sender_id: SENDER_ID, file_size: 101 }))).toThrow('CONFLICT');
+      expect(() => db.createUpload(input())).toThrow('NOT_FOUND');
+      expect(other.createUpload(input({ id: 'upload-2', idempotency_key: 'key-2', drive_file_id: 'drive-2' })))
+        .toMatchObject({ account_id: null, folder_id: 'folder_C' });
+      expect(db.getUpload(upload.id)).toEqual(upload);
+      expect(() => db.createUpload({ ...input(), account_id: SENDER_ID } as never)).toThrow('Unknown database field');
+      expect(() => db.createUpload({ ...input(), folder_id: 'attacker' } as never)).toThrow('Unknown database field');
+      expect(() => db.updateUpload(upload.id, 'allocating', 'initiating', { folder_id: 'attacker' } as never)).toThrow('Unknown database field');
+    } finally { other.close(); }
+  });
+  it('fails closed for new member-only admissions instead of defaulting to env', () => {
+    member();
+    expect(() => db.createUpload(input({ share_id: null, member_id: 'member-1' }))).toThrow('NOT_FOUND');
+    expect(db.listUploads()).toEqual([]);
+    expect(db.reservedBytes()).toBe(0);
+  });
+});
+
 describe('durable share creation schema', () => {
   it('creates a STRICT table and the state/lease index on a fresh database', () => {
     expect(db.connection.pragma('table_list')).toContainEqual(expect.objectContaining({ name: 'share_creation_requests', strict: 1 }));
-    expect(db.connection.pragma('foreign_key_list(share_creation_requests)')).toEqual([]);
+    expect(db.connection.pragma('foreign_key_list(share_creation_requests)')).toEqual([
+      expect.objectContaining({ table: 'google_accounts', from: 'account_id', to: 'id', on_delete: 'NO ACTION' }),
+    ]);
     expect(db.connection.prepare("SELECT sql FROM sqlite_master WHERE name = 'share_creation_requests_state_lease'").get())
       .toEqual({ sql: 'CREATE INDEX share_creation_requests_state_lease ON share_creation_requests(state, lease_expires_at)' });
     expect(db.connection.pragma('index_info(share_creation_requests_state_lease)')).toEqual([

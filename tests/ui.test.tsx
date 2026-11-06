@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { parseDriveFolder } from '../web/App';
@@ -26,6 +26,8 @@ function apiFixture() {
   vi.spyOn(api, 'login').mockResolvedValue({ role: 'admin', csrfToken: 'test-only' });
   vi.spyOn(api, 'logout').mockResolvedValue();
   vi.spyOn(api, 'listShares').mockResolvedValue({ shares: [share] });
+  vi.spyOn(api, 'getGoogleClient').mockResolvedValue({ configured: false, source: null, clientIdHint: null, redirectUri: 'https://gather.example/api/admin/google/callback' });
+  vi.spyOn(api, 'listGoogleAccounts').mockResolvedValue({ accounts: [{ id: 'env', email: 'env@example.com', displayName: 'Drive từ env', status: 'active', isDefault: true, rootFolderId: 'root', shareCount: 1, quota: null }] });
   vi.spyOn(api, 'createShare').mockResolvedValue({ ...share, id: 'share-2', title: 'Buổi chụp mới', slug: 'new-studio' });
   return api;
 }
@@ -170,7 +172,7 @@ describe('admin dashboard', () => {
     fireEvent.change(screen.getByLabelText(/Mã PIN/u), { target: { value: '5678' } });
     fireEvent.change(screen.getByLabelText('Hạn mức mỗi file (GB)'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tạo link chia sẻ' }));
-    await waitFor(() => expect(api.createShare).toHaveBeenCalledWith({ title: 'Buổi chụp mới', folderMode: 'manual', folderId: 'folder_new', maxFileBytes: 2 * 1024 ** 3, passcode: '5678' }, expect.any(String)));
+    await waitFor(() => expect(api.createShare).toHaveBeenCalledWith({ title: 'Buổi chụp mới', folderMode: 'manual', folderId: 'folder_new', accountId: 'env', maxFileBytes: 2 * 1024 ** 3, passcode: '5678' }, expect.any(String)));
     expect(await screen.findByRole('heading', { name: 'Buổi chụp mới' })).toBeInTheDocument();
     expect(screen.getByLabelText(/Mã PIN/u)).toHaveValue('');
     fireEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
@@ -217,14 +219,14 @@ describe('admin dashboard', () => {
     fireEvent.change(screen.getByLabelText('Tên link'), { target: { value: 'New' } });
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: 'https://evil.example/folder' } });
     fireEvent.click(screen.getByRole('button', { name: 'Tạo link chia sẻ' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Folder chưa hợp lệ');
+    expect(await within(screen.getByLabelText('Tên link').closest('form')!).findByRole('alert')).toHaveTextContent('Folder chưa hợp lệ');
     expect(api.createShare).not.toHaveBeenCalled();
   });
   it('handles list failure with retry and avoids a false empty success state', async () => {
     const api = apiFixture();
     vi.mocked(api.listShares).mockRejectedValueOnce(new ApiError('DRIVE_UNAVAILABLE', 503, true));
     render(<App api={api} path="/admin" />); await loginAdmin();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Kiểm tra kết nối');
+    expect(await within(screen.getByLabelText('Tên link').closest('form')!).findByRole('alert')).toHaveTextContent('Kiểm tra kết nối');
     expect(screen.queryByText('Một link, cả nhóm cùng gửi.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Làm mới danh sách' }));
     expect(await screen.findByRole('heading', { name: share.title })).toBeInTheDocument();

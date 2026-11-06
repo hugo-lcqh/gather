@@ -78,7 +78,7 @@ The Admin chooses the destination when creating a link; senders enter their name
 
 ### Giới thiệu
 
-**Gather** (repository `gdrive-team-uploader`) là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin nhập tên chiến dịch để tạo link; mặc định app **tự tạo một thư mục con riêng** trong parent đã cấu hình (nhãn UI “Team Uploads”), không cần dán Folder ID cho mỗi link. Vẫn có tùy chọn nhập Folder ID/URL thủ công và đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
+**Gather** (repository `gdrive-team-uploader`) là ứng dụng web nhận ảnh và video vào Google Drive theo phong cách WeTransfer/Dropbox. Admin nhập tên chiến dịch để tạo link; app **tự tạo một thư mục con riêng** dưới root của tài khoản được chọn/default (**Gather Uploads** cho tài khoản DB, `DRIVE_FOLDER_ID` cho legacy `env`), không cần dán Folder ID cho mỗi link. Legacy `env` vẫn có tùy chọn Folder ID/URL thủ công; mọi link có thể đặt **mã PIN**. Người gửi chỉ cần mở link, nhập tên và PIN nếu được yêu cầu; không cần đăng nhập Google.
 
 Ứng dụng dùng **Google Drive Resumable Upload trực tiếp từ browser đến Drive**. Backend xác thực, cấp phiên upload và xác minh kết quả; dữ liệu file không đi qua server ứng dụng. Cách này tránh biến server thành nút nghẽn băng thông truyền file, nhưng vẫn chịu giới hạn API, dung lượng Google Drive và tài nguyên xử lý metadata.
 
@@ -103,13 +103,14 @@ The Admin chooses the destination when creating a link; senders enter their name
 
 1. **Chuẩn bị môi trường:** Node.js đúng phiên bản và chỗ lưu SQLite persistent; chạy `npm install`, rồi `cp .env.example .env` — xem [Chuẩn bị](#1-chuẩn-bị).
 2. **Điền cấu hình và bí mật:** đặt origin, mật khẩu Admin và hai bí mật độc lập trong `.env` — xem [Điền file `.env`](#2-điền-file-env).
-3. **Kết nối My Drive:** bật Google Drive API, tạo OAuth client Desktop riêng, chạy helper sau khi chủ Drive phê duyệt rồi điền OAuth/parent folder vào `.env` — xem [Cấu hình Google Drive](#3-cấu-hình-google-drive).
+3. **Kết nối My Drive:** tạo **Web application client cùng project** với Desktop cũ (nếu có), Publish consent sang **Production**, đăng ký exact `<APP_ORIGIN>/api/admin/google/callback`, rồi nhập client/kết nối tài khoản qua admin API sau khi owner duyệt. Legacy Desktop/env là tùy chọn — xem [Cấu hình Google Drive](#3-cấu-hình-google-drive).
 4. **Khởi chạy:** chọn [Docker Desktop](docs/docker-desktop.md) hoặc `npm run dev` theo [hướng dẫn chạy](#chạy-ứng-dụng); trước rollout phải hoàn tất live gate được phê duyệt, không chỉ kiểm tra tự động.
 5. **Tạo link, gửi cho nhóm:** mở `/admin`, tạo link rồi để người gửi mở `/s/<slug>` — xem [Cách sử dụng](#cách-sử-dụng).
 
 ### Tính năng và phạm vi
 
-- Trang Admin tại `/admin`: đăng nhập bằng mật khẩu quản trị, tạo và sao chép link `/s/<slug>` với tên link, thư mục con tự động hoặc Folder ID/URL thủ công, PIN tùy chọn và hạn mức mỗi file. Mỗi yêu cầu auto mới có folder riêng dù trùng tên.
+- Trang Admin tại `/admin`: đăng nhập bằng mật khẩu quản trị, tạo và sao chép link `/s/<slug>` với tên link, thư mục con tự động hoặc Folder ID/URL thủ công cho legacy `env`, PIN tùy chọn và hạn mức mỗi file. Mỗi yêu cầu auto mới có folder riêng dù trùng tên.
+- API hỗ trợ tối đa 10 tài khoản Google DB qua Web OAuth, default/disable/reconnect/xóa mềm và chuyển link cho upload mới. Mỗi tài khoản có root **Gather Uploads**; file cũ/upload đang chạy giữ destination đã lưu. Nếu frontend chưa tích hợp panel **Tài khoản Google**/picker, dùng [API setup và hướng dẫn panel](docs/google-setup.md#21-thiết-lập-web-oauth-qua-adminapi); không giả định release UI nào cũng có các nút mới.
 - Người gửi kéo/thả hoặc chọn nhiều ảnh/video, xem tiến trình, tạm dừng, tiếp tục, thử lại hoặc hủy upload trong tab hiện tại.
 - Tối đa **50 file mỗi lần chọn**, tối đa **10 GiB mỗi file**; Admin có thể đặt mức thấp hơn cho từng link. Giao diện ghi “GB” nhưng tính theo GiB (`1.024³` byte).
 - MIME được chấp nhận: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM và Matroska/MKV. Đây không phải dịch vụ nhận mọi loại file.
@@ -126,7 +127,7 @@ The Admin chooses the destination when creating a link; senders enter their name
 #### 1. Chuẩn bị
 
 - Node.js **22.x từ 22.22.2** hoặc **24.x từ 24.15.0**, kèm npm (theo `engines` trong `package.json`).
-- Một tài khoản chủ My Drive, Google Drive API đã bật và OAuth client **Desktop app** riêng cho uploader. Helper local bên dưới lấy offline refresh token với scope `https://www.googleapis.com/auth/drive.file`; không dùng credential rclone hoặc Service Account.
+- Tài khoản chủ My Drive, Google Drive API đã bật và OAuth client **Web application** cho kết nối nhiều tài khoản; Desktop helper là lựa chọn legacy `env`. Dùng đúng scope `https://www.googleapis.com/auth/drive.file`, không dùng credential rclone hoặc Service Account.
 - Nơi lưu SQLite có quyền ghi và được giữ lại khi triển khai lại.
 
 Thực hiện trong thư mục gốc dự án:
@@ -144,11 +145,7 @@ Các giá trị trong dấu `<...>` dưới đây là placeholder, phải thay b
 APP_ORIGIN=http://127.0.0.1:5173
 PORT=3000
 DATABASE_PATH=./data/uploader.sqlite
-DRIVE_FOLDER_ID=<owned-and-authorized-folder-id>
-
-GOOGLE_CLIENT_ID=<oauth-client-id>
-GOOGLE_CLIENT_SECRET=<oauth-client-secret>
-GOOGLE_REFRESH_TOKEN=<offline-refresh-token>
+# Google credentials are optional for first-run setup; omit unused variables.
 
 ADMIN_PASSWORD=<unique-password-at-least-14-characters>
 UPLOAD_URL_ENCRYPTION_KEY=<64-hex-characters>
@@ -157,10 +154,11 @@ SESSION_PEPPER=<independent-random-secret-at-least-32-bytes>
 
 - `APP_ORIGIN` phải đúng origin mà người dùng mở trong browser, gồm scheme và port nếu có, **không có path hoặc dấu `/` cuối**. Production bắt buộc HTTPS; HTTP chỉ được chấp nhận cho loopback.
 - `ADMIN_PASSWORD`: tối thiểu 14 ký tự, không dùng làm PIN chia sẻ cho người gửi.
-- `UPLOAD_URL_ENCRYPTION_KEY`: khóa đúng 32 byte, mã hóa thành 64 ký tự hex hoặc base64 chuẩn của 32 byte. Dùng để mã hóa URL phiên upload trong SQLite.
+- `UPLOAD_URL_ENCRYPTION_KEY`: khóa đúng 32 byte, hex 64 ký tự hoặc base64 chuẩn; mã hóa URL upload, refresh token DB, Web client secret và OAuth verifier. Giữ ổn định và backup riêng; không có CLI rotate/re-encrypt. Mất key không khôi phục capability cũ bằng token mới — xem [recovery](docs/operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery).
 - `SESSION_PEPPER`: bí mật độc lập, tối thiểu 32 byte. Không dùng lại encryption key hoặc mật khẩu Admin.
 - `DATABASE_PATH`: đường dẫn SQLite persistent; runtime không chấp nhận `:memory:`.
-- `DRIVE_FOLDER_ID` bắt buộc: **parent cho auto-create và folder kiểm tra readiness**. Backend tạo một child trực tiếp cho mỗi auto request mới; “Team Uploads” chỉ là nhãn UI, không tìm folder theo tên. Parent và folder manual đều phải thuộc chủ OAuth, được cùng app cấp quyền `drive.file`, chưa xóa và có quyền thêm file. Đổi env/restart chỉ đổi parent cho request mới; link cũ và pending request giữ destination/parent đã lưu.
+- Google env **không bắt buộc để startup/admin setup**. Bỏ hẳn biến chưa dùng, không để rỗng: nếu dùng legacy `env`, cung cấp đầy đủ `DRIVE_FOLDER_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`; cấu hình một phần/sai vẫn fail startup. `DRIVE_FOLDER_ID` là parent/root probe của **env**, không phải root tài khoản DB. Parent/manual phải thuộc owner và cùng app được cấp `drive.file`; đổi env/restart không retarget link/pending cũ.
+- `GOOGLE_WEB_CLIENT_ID` + `GOOGLE_WEB_CLIENT_SECRET` là cặp tùy chọn, khác Desktop credentials. Khi có, cặp env ưu tiên DB và khóa PUT client (`OAUTH_CLIENT_FROM_ENV`); hoặc bỏ cả hai để nhập Web client qua admin API. Không có account vẫn có thể health ready để setup, không có nghĩa đã upload được.
 - `PORT` là tùy chọn, mặc định `3000`. `UPLOADER_INSTANCE_ID` là tùy chọn, mặc định `team-uploader`; giữ ID này ổn định cho cùng deployment.
 
 Để tạo encryption key và session pepper, chạy lệnh sau **hai lần**, lưu hai kết quả khác nhau vào hai biến tương ứng:
@@ -169,11 +167,13 @@ SESSION_PEPPER=<independent-random-secret-at-least-32-bytes>
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Không commit `.env`, không đưa credentials hoặc các bí mật trên vào biến `VITE_*`, mã frontend, log hay ảnh chụp. Với luồng OAuth được khuyến nghị, để trống các biến `GOOGLE_SERVICE_ACCOUNT_*` trong `.env.example`; không cấu hình đồng thời hai phương thức xác thực.
+Không commit `.env`, không đưa credentials hoặc các bí mật trên vào `VITE_*`, frontend, log hay ảnh chụp. Sau khi copy `.env.example`, **xóa/comment các dòng `GOOGLE_SERVICE_ACCOUNT_*`**, không chỉ để giá trị rỗng. Với Web-only setup, xóa/comment cả bốn dòng legacy Google; runtime coi biến có mặt nhưng rỗng là cấu hình được cung cấp, không phải chưa cấu hình. Không cấu hình đồng thời OAuth và Service Account.
 
 #### 3. Cấu hình Google Drive
 
-Làm theo [hướng dẫn thiết lập Google API/OAuth](docs/google-setup.md). Tạo client **Desktop app**, giữ JSON `installed` ngoài repo. Chỉ sau khi chủ Drive duyệt consent và tạo folder mới, chạy helper local:
+Làm theo [hướng dẫn thiết lập Google API/OAuth](docs/google-setup.md). Luồng Web: chủ project tạo **Web application client trong cùng project** với Desktop cũ để giữ app identity/quyền `drive.file`; Publish External consent sang **Production** trước rollout (Testing có thể hết refresh token sau 7 ngày). Copy `redirectUri` từ `GET /api/admin/google/client`, đăng ký exact `<APP_ORIGIN>/api/admin/google/callback`, rồi `PUT` client bằng mật khẩu admin hiện tại và Client ID/Secret hoặc JSON `web`. Mutation cần phiên admin, exact Origin và CSRF. `POST /api/admin/google/connect` trả `authUrl`: điều hướng top-level cùng browser, không fetch-follow; callback trả `303` về `/admin`. Root **Gather Uploads** được tạo sau consent owner duyệt; không cần env Google cho lần mở admin đầu tiên. Xem [bảng API và giới hạn UI](docs/google-setup.md#21-thiết-lập-web-oauth-qua-adminapi).
+
+**Tùy chọn legacy `env`:** tạo client **Desktop app**, giữ JSON `installed` ngoài repo. Chỉ sau khi chủ Drive duyệt consent và tạo parent mới, chạy helper local:
 
 ```bash
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
@@ -181,9 +181,9 @@ npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json
 
 Helper mở browser, dùng callback loopback với PKCE/state, tạo **parent dùng chung cho các chiến dịch auto** bằng chính app rồi kiểm tra ownership/quyền ghi; không chạy lại helper cho mỗi link. Nó ghi `.env.google-setup` (ignored, quyền `0600`) gồm ba giá trị OAuth và `DRIVE_FOLDER_ID`, không in token và không ghi đè output có sẵn. Nhập các giá trị vào `.env`/runtime secret store bằng editor riêng tư; runtime không tự nạp file setup. Nếu output đã tồn tại hoặc kết quả tạo folder chưa chắc chắn, kiểm tra/cất output và Drive trước khi chạy lại; không retry create mù.
 
-Với scope `drive.file`, biết Folder ID hoặc mở URL Drive **không cấp quyền**. Chế độ `--folder-id "<owned-and-app-authorized-folder-id>"` thay cho hai cờ tạo mới chỉ kiểm tra folder đã thuộc chủ OAuth và được **cùng app** cấp quyền; không cấp quyền mới. Repo chưa có Google Picker: nếu bắt buộc dùng folder cũ ngoài quyền app, dừng để duyệt task Picker riêng, không mở rộng scope. Web client/OAuth Playground là luồng thủ công khác, không thay JSON Desktop cho helper; xem hướng dẫn chi tiết.
+Với scope `drive.file`, biết Folder ID hoặc mở URL Drive **không cấp quyền**. Chế độ `--folder-id "<owned-and-app-authorized-folder-id>"` thay cho hai cờ tạo mới chỉ kiểm tra folder đã thuộc chủ OAuth và được **cùng app** cấp quyền; không cấp quyền mới. Repo chưa có Google Picker: nếu bắt buộc dùng folder cũ ngoài quyền app, dừng để duyệt task Picker riêng, không mở rộng scope. Web OAuth trong admin là luồng riêng, không thay JSON Desktop cho helper; không cần OAuth Playground.
 
-Sau khi merge và hoàn thiện cấu hình, chạy kiểm tra chỉ đọc:
+Chỉ với legacy `env`, sau khi merge cấu hình, chạy kiểm tra chỉ đọc (tài khoản DB dùng API account check sau phê duyệt):
 
 ```bash
 npx tsx tools/google-bootstrap.ts
@@ -251,20 +251,22 @@ cloudflared tunnel --url http://127.0.0.1:3000
 ### Cách sử dụng
 
 1. Mở `/admin`, đăng nhập bằng `ADMIN_PASSWORD`.
-2. Trong **Tạo link mới**, giữ mặc định **Tự tạo thư mục con trong Team Uploads**, nhập tên, PIN tùy chọn (ít nhất 4 ký tự) và hạn mức mỗi file, rồi chọn **Tạo link chia sẻ**. Backend tạo/xác minh child trước khi công bố link; không cần Folder ID. Nếu dùng đích có sẵn, chọn **Nhập Folder ID / URL thủ công** và điền **Google Drive Folder ID / URL** của folder thuộc chủ OAuth, đã được cùng app cấp quyền. Manual không tạo folder hay fallback sang auto khi ID sai; Folder ID không phải permission, người gửi không được chọn đích.
+2. Với form legacy, trong **Tạo link mới**, giữ mặc định **Tự tạo thư mục con trong Team Uploads**, nhập tên, PIN tùy chọn (ít nhất 4 ký tự) và hạn mức mỗi file, rồi chọn **Tạo link chia sẻ**. Backend tạo/xác minh child trước khi công bố link; không cần Folder ID. Nếu dùng đích có sẵn, chọn **Nhập Folder ID / URL thủ công** và điền **Google Drive Folder ID / URL** của folder thuộc chủ OAuth, đã được cùng app cấp quyền. Manual không tạo folder hay fallback sang auto khi ID sai; Folder ID không phải permission, người gửi không được chọn đích. Nếu có picker account, chọn account active trước khi tạo; manual chỉ cho `env`. Nếu chưa có picker, dùng API `accountId` theo Google setup.
 3. Sao chép link `/s/<slug>` và gửi cho nhóm. Nếu dùng PIN, gửi PIN cho đúng người nhận.
 4. Người gửi mở link, nhập tên/PIN, chọn ảnh hoặc video và giữ tab mở đến khi trạng thái xác nhận đã lưu vào Drive.
 
 **Lưu ý vận hành:**
 
 - PIN là tùy chọn. Bất kỳ ai có link không có PIN đều có thể vào gửi file; chỉ chia sẻ link cho người được phép.
-- Đổi tên share không rename folder; deactivate/xóa share không xóa folder/file Drive. Share có lịch sử upload không xóa được; dùng deactivate. Không đổi destination của share qua cập nhật.
+- Đổi tên share không rename folder; deactivate/xóa share không xóa folder/file Drive. Share có lịch sử upload không xóa được; dùng deactivate. PATCH không đổi destination; API chuyển account riêng dùng `{ accountId, expectedAccountId }`, không có requestId/ledger. Refresh khi `409 SHARE_ACCOUNT_CHANGED`; crash/race có thể để lại folder rỗng. File cũ và upload đã admit giữ account/folder cũ.
 - Tạo link lỗi retryable: giữ tab, chờ nút **Thử lại tạo link** để gửi lại cùng key/payload/PIN. Folder có thể đã tồn tại khi request còn pending; backend phục hồi bằng saved ID, không tạo ID mới/xóa bù. Trước **Bắt đầu yêu cầu mới** hoặc sau reload (mất key UI), làm mới danh sách và kiểm Drive, không tạo lại mù hay xóa pending record. Không có tự recovery pending bằng timer; xem [runbook](docs/operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery).
-- Lần mở DB đầu tiên áp dụng migration 3 additive; backup trước rollout. Binary cũ schema 1/2 không đọc DB v3: rollback cần forward fix hoặc restore pre-migration backup được duyệt, mất write sau snapshot và không rollback Drive. Không drop bảng/idempotency records để downgrade.
+- Lần mở DB đầu tiên áp dụng migration 4 additive; deployment cần đủ `server/schema.sql`, `schema-v2.sql`, `schema-v3.sql`, `schema-v4.sql` (cPanel: `gather/server/`). **Backup SQLite nhất quán gồm WAL trước nâng cấp** bằng lệnh backup trong [operations §7](docs/operations.md#7-backup--restore-sqlite--disaster-recovery), không copy riêng live main DB. Binary cũ đến v3 từ chối v4: restore pre-migration backup đã validate vào directory/volume mới **trước khi start binary cũ**, hoặc forward fix; mất write sau snapshot, không rollback Drive. Không drop bảng/sửa version để downgrade.
 - Tạm dừng/tiếp tục chỉ trong tab hiện tại; tải lại hoặc đóng tab không khôi phục hàng đợi/file đã chọn.
 - Hủy dừng upload trong tab, nhưng không bảo đảm thu hồi ngay URL phiên Google đã cấp.
 - URL phiên upload là bí mật có khả năng cấp quyền upload; không chia sẻ hoặc ghi log URL này.
-- Giữ lại và sao lưu SQLite cùng các bí mật runtime theo quy trình bảo mật. Phiên đăng nhập nằm trong bộ nhớ; khởi động lại server sẽ yêu cầu đăng nhập/mở khóa lại.
+- **D1: Gather giả định một tiến trình Node**; không nhiều Passenger/PM2 worker hay rolling overlap. Account/client/OAuth state ở SQLite không làm sessions/HTTP/allocation limiter/telemetry thành shared state. Restart làm admin đăng xuất như trước, sender phải mở khóa lại; telemetry best-effort không chứng minh file hoàn tất.
+- Root `provisioning` chỉ phục hồi bằng reconnect cùng Google account, không có maintenance recovery. Disabled/needs_reauth không fallback sang account khác. DELETE bị chặn khi còn share (kể cả inactive) hoặc upload dở; khi được phép, xóa mềm/purge token rồi revoke best-effort (`{ revoked }`), giữ lịch sử/root. Revoke có thể ảnh hưởng cùng owner/project kể cả Desktop/env; xem [runbook recovery](docs/operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery).
+- Giữ và sao lưu SQLite cùng secrets theo quy trình bảo mật; backup DB chứa token/Web secret/verifier **đã mã hóa**, vẫn là dữ liệu nhạy cảm. Key/pepper/runtime credentials phải được giữ riêng, không log hay đưa vào frontend.
 
 ### Kiểm tra và tài liệu
 
@@ -287,7 +289,7 @@ Các kiểm tra tự động trên không thay thế kiểm tra Google Drive/COR
 
 ### Overview
 
-**Gather** (repository `gdrive-team-uploader`) is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin enters a campaign title to create a link; by default, the app **creates a separate child folder** under the configured parent (UI label “Team Uploads”), without pasting a Folder ID for every link. Manual Folder ID/URL entry and optional **PIN** protection remain available. Senders open the link, enter their name and the PIN if required, and upload without signing in to Google.
+**Gather** (repository `gdrive-team-uploader`) is a WeTransfer/Dropbox-style web app for collecting photos and videos in Google Drive. An Admin enters a campaign title; the app **creates a separate child folder** under the selected/default account root (**Gather Uploads** for DB accounts, `DRIVE_FOLDER_ID` for legacy `env`), without pasting a Folder ID per link. Legacy `env` also supports manual Folder ID/URL entry; all links support optional **PIN** protection. Senders open the link, enter their name/PIN if required, and upload without signing in to Google.
 
 File bytes use **Google Drive Resumable Upload directly from the browser to Drive**. The backend authenticates users, issues upload sessions, and verifies completion; it does not proxy file content. This avoids making the application server a file-transfer bandwidth bottleneck, but Google API/storage limits and metadata-processing capacity still apply.
 
@@ -312,13 +314,14 @@ File bytes use **Google Drive Resumable Upload directly from the browser to Driv
 
 1. **Prepare the environment:** use a supported Node.js version and persistent SQLite storage; run `npm install`, then `cp .env.example .env` — see [Prerequisites](#1-prerequisites).
 2. **Configure secrets:** set the origin, Admin password, and two independent secrets in `.env` — see [Configure `.env`](#2-configure-env).
-3. **Connect My Drive:** enable the Google Drive API, create a dedicated Desktop OAuth client, run the helper after the Drive owner's approval, then add OAuth/parent-folder values to `.env` — see [Set up Google Drive](#3-set-up-google-drive).
+3. **Connect My Drive:** create a **Web application client in the same project** as the old Desktop client, if present; publish consent to **Production**, register exactly `<APP_ORIGIN>/api/admin/google/callback`, then save/connect through admin API after owner approval. Legacy Desktop/env is optional — see [Set up Google Drive](#3-set-up-google-drive).
 4. **Start the app:** choose [Docker Desktop](docs/docker-desktop.md) or `npm run dev` following the [run guide](#run-the-application); complete the approved live gate before rollout, not just automated checks.
 5. **Create a link for your team:** open `/admin`, create a link, and let senders open `/s/<slug>` — see [Usage](#usage).
 
 ### Features and scope
 
-- Admin page at `/admin`: sign in with the admin password, create and copy `/s/<slug>` links with a title, an automatic child folder or manual Folder ID/URL, optional PIN, and per-file size limit. Each new auto request gets a separate folder, even with the same title.
+- Admin page at `/admin`: sign in with the admin password, create and copy `/s/<slug>` links with a title, an automatic child folder or manual Folder ID/URL for legacy `env`, optional PIN, and per-file size limit. Each new auto request gets a separate folder, even with the same title.
+- The API supports up to 10 DB Google accounts via Web OAuth, default/disable/reconnect/soft-delete and switching a link for new uploads. Each account has a **Gather Uploads** root; old files/in-flight uploads retain saved destinations. If the frontend has not integrated the **Tài khoản Google** panel/picker, use [API setup and panel instructions](docs/google-setup.md#21-set-up-web-oauth-through-adminapi); do not assume every UI release has the new controls.
 - Senders can drag and drop or select multiple photos/videos, view progress, pause, resume, retry, or cancel uploads in the current tab.
 - Up to **50 files per selection** and **10 GiB per file**; Admins can set a lower per-link limit. The UI labels this “GB” but calculates GiB (`1,024³` bytes).
 - Accepted MIME types: JPEG, PNG, GIF, WebP, AVIF, HEIC, HEIF; MP4, QuickTime/MOV, WebM, and Matroska/MKV. Arbitrary file types are not supported.
@@ -335,7 +338,7 @@ File bytes use **Google Drive Resumable Upload directly from the browser to Driv
 #### 1. Prerequisites
 
 - Node.js **22.x starting at 22.22.2** or **24.x starting at 24.15.0**, with npm, as specified in `package.json`.
-- A My Drive owner account, enabled Google Drive API, and a dedicated OAuth **Desktop app** client for the uploader. The local helper below obtains an offline refresh token for `https://www.googleapis.com/auth/drive.file`; do not use rclone or Service Account credentials.
+- My Drive owner accounts, enabled Google Drive API, and an OAuth **Web application** client for multi-account connection; the Desktop helper is an optional legacy `env` path. Use exactly `https://www.googleapis.com/auth/drive.file`, never rclone or Service Account credentials.
 - Writable, persistent storage for SQLite.
 
 Run from the project root:
@@ -353,11 +356,7 @@ Replace every `<...>` placeholder below with your actual configuration:
 APP_ORIGIN=http://127.0.0.1:5173
 PORT=3000
 DATABASE_PATH=./data/uploader.sqlite
-DRIVE_FOLDER_ID=<owned-and-authorized-folder-id>
-
-GOOGLE_CLIENT_ID=<oauth-client-id>
-GOOGLE_CLIENT_SECRET=<oauth-client-secret>
-GOOGLE_REFRESH_TOKEN=<offline-refresh-token>
+# Google credentials are optional for first-run setup; omit unused variables.
 
 ADMIN_PASSWORD=<unique-password-at-least-14-characters>
 UPLOAD_URL_ENCRYPTION_KEY=<64-hex-characters>
@@ -366,10 +365,11 @@ SESSION_PEPPER=<independent-random-secret-at-least-32-bytes>
 
 - `APP_ORIGIN` must exactly match the browser-facing origin, including scheme and any port, with **no path or trailing slash**. Production requires HTTPS; HTTP is only accepted for loopback hosts.
 - `ADMIN_PASSWORD`: at least 14 characters; do not use it as a shared sender PIN.
-- `UPLOAD_URL_ENCRYPTION_KEY`: exactly 32 bytes, encoded as 64 hex characters or canonical base64 for 32 bytes. It encrypts session upload URLs in SQLite.
+- `UPLOAD_URL_ENCRYPTION_KEY`: exactly 32 bytes, encoded as 64 hex characters or canonical base64; encrypts upload URLs, DB refresh tokens, Web client secrets and OAuth verifiers. Keep it stable and backed up separately; there is no rotation/re-encryption CLI. New tokens cannot recover old encrypted capabilities after key loss — see [recovery](docs/operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery).
 - `SESSION_PEPPER`: an independent secret of at least 32 bytes. Do not reuse the encryption key or admin password.
 - `DATABASE_PATH`: a persistent SQLite file path; runtime rejects `:memory:`.
-- `DRIVE_FOLDER_ID` is required as the **auto-create parent and readiness folder**. The backend creates one direct child for each new auto request; “Team Uploads” is only a UI label, not a folder-name lookup. Both the parent and manual destinations must be OAuth-owner My Drive folders, same-app-authorized under `drive.file`, non-trashed, and writable. Changing it and restarting affects only new requests; existing links and pending requests retain their saved destination/parent.
+- Google env is **not required for startup/admin setup**. Omit unused variables entirely, not empty values: legacy `env` requires the complete `DRIVE_FOLDER_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` set; partial/invalid configuration still fails startup. `DRIVE_FOLDER_ID` is the **env** parent/root probe, not a DB account root. Parent/manual folders must be owned and same-app-authorized under `drive.file`; environment changes/restarts never retarget existing links/pending requests.
+- `GOOGLE_WEB_CLIENT_ID` + `GOOGLE_WEB_CLIENT_SECRET` are an optional pair, distinct from Desktop credentials. When supplied, env overrides DB and locks client PUT (`OAUTH_CLIENT_FROM_ENV`); otherwise omit both and enter the Web client through admin API. Health may be ready with no accounts for setup; this does not mean uploads are configured.
 - `PORT` is optional and defaults to `3000`. `UPLOADER_INSTANCE_ID` is optional and defaults to `team-uploader`; keep it stable for the same deployment.
 
 Run this command **twice** and save the two different results as the encryption key and session pepper respectively:
@@ -378,11 +378,13 @@ Run this command **twice** and save the two different results as the encryption 
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Never commit `.env` or expose credentials/secrets through `VITE_*` variables, frontend code, logs, or screenshots. For the recommended OAuth flow, leave the `GOOGLE_SERVICE_ACCOUNT_*` values in `.env.example` empty; do not configure both authentication methods together.
+Never commit `.env` or expose credentials/secrets through `VITE_*`, frontend code, logs, or screenshots. After copying `.env.example`, **remove/comment the `GOOGLE_SERVICE_ACCOUNT_*` lines**, not just their values. For Web-only setup, remove/comment all four legacy Google lines too: the runtime treats present-but-empty variables as supplied configuration, not absence. Never configure OAuth and Service Account together.
 
 #### 3. Set up Google Drive
 
-Follow the [Google API/OAuth setup guide](docs/google-setup.md). Create a **Desktop app** client and keep its `installed` JSON outside the repo. Only after the Drive owner approves consent and new-folder creation, run the local helper:
+Follow the [Google API/OAuth setup guide](docs/google-setup.md). For Web OAuth, the project owner creates a **Web application client in the same project** as the old Desktop client to preserve app identity/`drive.file` access; publish External consent to **Production** before rollout (Testing refresh tokens may expire after seven days). Copy `redirectUri` from `GET /api/admin/google/client`, register exactly `<APP_ORIGIN>/api/admin/google/callback`, then `PUT` the client using the current admin password plus Client ID/Secret or `web` JSON. Mutations need the admin session, exact Origin and CSRF. `POST /api/admin/google/connect` returns `authUrl`: navigate top-level in the same browser, never fetch-follow; the callback returns `303` to `/admin`. Owner-approved consent creates **Gather Uploads** roots; first-run admin needs no Google env. See the [API table and UI limits](docs/google-setup.md#21-set-up-web-oauth-through-adminapi).
+
+**Optional legacy `env`:** create a **Desktop app** client and keep its `installed` JSON outside the repo. Only after owner approval for consent and a new parent, run the local helper:
 
 ```bash
 npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json" --create-folder "<approved-folder-name>" --confirm-create
@@ -390,9 +392,9 @@ npx tsx tools/google-connect.ts --client-json "/private/path/desktop-client.json
 
 The helper opens a browser, uses a loopback callback with PKCE/state, creates the **parent for auto campaigns** through this app, and checks ownership/write access; do not rerun it for every link. It writes `.env.google-setup` (ignored, mode `0600`) with the three OAuth values and `DRIVE_FOLDER_ID`, without printing tokens or overwriting existing output. Merge these into `.env`/runtime secrets in a private editor; the runtime does not automatically load the setup file. If output exists or folder creation is uncertain, inspect/archive output and review Drive before rerunning; never blindly retry creation.
 
-With `drive.file`, knowing a Folder ID or opening a Drive URL **does not grant access**. Replacing the two creation flags with `--folder-id "<owned-and-app-authorized-folder-id>"` only checks an already-owned, **same-app-authorized** folder; it does not grant new access. This repo has no Google Picker flow: if an old folder outside app access is required, stop for a separate approved Picker task rather than widening the scope. Web client/OAuth Playground is a different manual flow, not a replacement for Desktop JSON in the helper; see the detailed guide.
+With `drive.file`, knowing a Folder ID or opening a Drive URL **does not grant access**. Replacing the two creation flags with `--folder-id "<owned-and-app-authorized-folder-id>"` only checks an already-owned, **same-app-authorized** folder; it does not grant new access. This repo has no Google Picker flow: if an old folder outside app access is required, stop for a separate approved Picker task rather than widening the scope. Admin Web OAuth is a separate flow, not a replacement for Desktop JSON in the helper; OAuth Playground is not required.
 
-After merging and completing configuration, run the read-only check:
+For legacy `env` only, after merging configuration, run the read-only check (DB accounts use the approved account-check API):
 
 ```bash
 npx tsx tools/google-bootstrap.ts
@@ -456,20 +458,22 @@ cloudflared tunnel --url http://127.0.0.1:3000
 ### Usage
 
 1. Open `/admin` and sign in using `ADMIN_PASSWORD`.
-2. In **Tạo link mới**, keep the default **Tự tạo thư mục con trong Team Uploads** (automatic child folder), enter a title, optional PIN of at least four characters, and per-file limit, then select **Tạo link chia sẻ**. The backend creates/verifies the child before publishing the link; no Folder ID is needed. For an existing destination, select **Nhập Folder ID / URL thủ công** and enter **Google Drive Folder ID / URL** for an OAuth-owned, same-app-authorized folder. Manual mode does not create a folder or fall back to auto for invalid IDs. A Folder ID is not permission; senders cannot choose the destination.
+2. In the legacy form's **Tạo link mới**, keep the default **Tự tạo thư mục con trong Team Uploads** (automatic child folder), enter a title, optional PIN of at least four characters, and per-file limit, then select **Tạo link chia sẻ**. The backend creates/verifies the child before publishing the link; no Folder ID is needed. For an existing destination, select **Nhập Folder ID / URL thủ công** and enter **Google Drive Folder ID / URL** for an OAuth-owned, same-app-authorized folder. Manual mode does not create a folder or fall back to auto for invalid IDs. A Folder ID is not permission; senders cannot choose the destination. If an account picker is present, select an active account before creating; manual is only for `env`. Without the picker, use the `accountId` API in Google setup.
 3. Copy `/s/<slug>` and send it to your team. If using a PIN, provide it to the intended recipients.
 4. Senders open the link, enter their name/PIN, select photos or videos, and keep the tab open until the app confirms that the files are saved to Drive.
 
 **Operational notes:**
 
 - PIN protection is optional. Anyone holding a link without a PIN can enter and submit files; distribute links only to authorized senders.
-- Renaming a share does not rename its folder; deactivating/deleting a share does not delete Drive folders/files. Shares with upload history cannot be deleted; deactivate them instead. Share updates cannot change the destination.
+- Renaming a share does not rename its folder; deactivating/deleting it never deletes Drive data. Shares with upload history cannot be deleted; deactivate instead. PATCH cannot retarget; the separate switch API uses `{ accountId, expectedAccountId }`, without requestId/ledger. Refresh on `409 SHARE_ACCOUNT_CHANGED`; crashes/races may leave empty folders. Old files/admitted uploads retain the old account/folder.
 - On retryable link-creation errors, keep the tab open and wait for **Thử lại tạo link** to resend the same key/payload/PIN. A pending request may already have a folder; backend recovery uses its saved ID, without allocating a replacement or compensating deletion. Before **Bắt đầu yêu cầu mới**, or after a reload loses the UI key, refresh the list and inspect Drive. Do not blindly recreate or delete pending records. No timer automatically resumes pending creation; see the [runbook](docs/operations.md#62-phục-hồi-yêu-cầu-tạo-link--pending-recovery).
-- Opening the DB applies additive migration 3; back up before rollout. Old schema-1/2 binaries reject a v3 DB: rollback needs a forward fix or approved pre-migration restore, losing writes after the snapshot without rolling back Drive. Do not drop tables/idempotency records to downgrade.
+- Opening the DB applies additive migration 4; deployments need `server/schema.sql`, `schema-v2.sql`, `schema-v3.sql`, `schema-v4.sql` (cPanel: `gather/server/`). **Take a WAL-consistent SQLite backup before upgrading** using [operations §7](docs/operations.md#7-backup--restore-sqlite--disaster-recovery), never a live main-file-only copy. Old binaries supporting at most v3 reject v4: restore a validated pre-migration snapshot into a new directory/volume **before starting the old binary**, or forward-fix. Restore loses later writes, not Drive data; never drop tables/edit versions to downgrade.
 - Pause/resume works only in the current tab. Reloading or closing it does not restore the queue or selected files.
 - Cancellation stops the upload in the tab but does not guarantee immediate revocation of an already-issued Google session URL.
 - Treat session upload URLs as secrets that grant upload capability; do not share or log them.
-- Persist and back up SQLite and runtime secrets under a secure procedure. Authentication sessions are in memory; a server restart requires signing in/unlocking again.
+- **D1: Gather assumes one Node process**; no multiple Passenger/PM2 workers or overlapping rolling releases. SQLite-backed account/client/OAuth state does not share sessions/HTTP/allocation limits/telemetry. Restart signs admins out as before; senders must unlock again. Best-effort telemetry is not proof of completion.
+- Recover `provisioning` roots only by reconnecting the same Google account, never maintenance recovery. Disabled/needs_reauth accounts never fall back. DELETE is blocked by any share (including inactive) or unfinished upload; otherwise it soft-deletes/purges tokens then revokes best-effort (`{ revoked }`), retaining history/root. Revocation may affect the same owner/project, including Desktop/env; see [recovery](docs/operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery).
+- Persist/back up SQLite and runtime secrets securely; DB backups include **encrypted** tokens/Web secrets/verifiers and remain sensitive. Keep matching key/pepper/runtime credentials separately, never in logs or the frontend.
 
 ### Checks and documentation
 
@@ -508,7 +512,7 @@ These automated checks do not replace a real Google Drive/browser CORS check.
 
 | Tài liệu / Document | Nội dung / Contents |
 | --- | --- |
-| [Google Drive API & OAuth](docs/google-setup.md) | Thiết lập Desktop OAuth, quyền thư mục, kiểm tra và tunnel / Desktop OAuth, folder access, checks, and tunnels. |
+| [Google Drive API & OAuth](docs/google-setup.md) | Web OAuth/API setup, legacy Desktop tùy chọn, quyền thư mục và live gate / Web OAuth/API setup, optional legacy Desktop, folder access, and live gates. |
 | [Docker Desktop](docs/docker-desktop.md) | Bật/tắt app và Quick Tunnel, lưu dữ liệu / Start/stop the app and Quick Tunnel, data persistence. |
 | [Deploy lên cPanel hosting](docs/deploy-cpanel.md) | Triển khai thực tế trên hosting cPanel/LiteSpeed: DNS, SSL, Node.js App, ba lỗi riêng của host và cách cập nhật / Real deployment on cPanel/LiteSpeed hosting: DNS, SSL, Node.js App, three host-specific failures, and updates. |
 | [Operations runbook](docs/operations.md) | Biến môi trường, triển khai, pending recovery, live gate và backup/restore / Configuration, deployment, pending recovery, live gate, and backup/restore. |

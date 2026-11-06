@@ -7,8 +7,17 @@ import type {
   AnalyticsQuery, AnalyticsResponse, UploadersQuery, UploadersResponse,
   AdminUploadsQuery, AdminUploadsResponse, DriveStatusQuery, DriveStatusResponse,
   UploadProgressRequest, UploadProgressResponse,
+  GoogleClientResponse, PutGoogleClientRequest, PutGoogleClientResponse,
+  ListGoogleAccountsResponse, CheckGoogleAccountResponse, UpdateGoogleAccountRequest,
+  UpdateGoogleAccountResponse, DeleteGoogleAccountResponse,
+  ChangeShareAccountRequest, ChangeShareAccountResponse, Contract,
 } from '../shared/contracts';
-import { ERROR_CODES } from '../shared/contracts';
+import {
+  ERROR_CODES, googleClientResponseSchema, putGoogleClientResponseSchema,
+  listGoogleAccountsResponseSchema, connectGoogleAccountResponseSchema,
+  checkGoogleAccountResponseSchema, updateGoogleAccountResponseSchema,
+  deleteGoogleAccountResponseSchema, changeShareAccountResponseSchema,
+} from '../shared/contracts';
 
 /** Safe, structured errors: never retain a response body, capability or fetch error. */
 export class ApiError extends Error {
@@ -58,11 +67,14 @@ const retryAfterMs = (header: string | null, bodyDelay: unknown): number => {
 export class ApiClient {
   private csrfToken: string | undefined;
   private shareCsrfToken: string | undefined;
-  constructor(private readonly fetcher: typeof fetch = (...args) => fetch(...args)) {}
+  constructor(
+    private readonly fetcher: typeof fetch = (...args) => fetch(...args),
+    private readonly navigate: (url: string) => void = (url) => window.location.assign(url),
+  ) {}
 
   clearCredentials(): void { this.csrfToken = undefined; this.shareCsrfToken = undefined; }
 
-  private async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, key?: string): Promise<T> {
+  private async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal, key?: string, schema?: Contract<T>): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const shareAuth = path.startsWith('/api/shares/') || path.startsWith('/api/uploads/');
@@ -91,8 +103,13 @@ export class ApiClient {
       throw new ApiError(code, response.status, error?.retryable === true,
         retryAfterMs(response.headers.get('Retry-After'), error?.retryAfterMs));
     }
-    if (response.status === 204) return undefined as T;
-    try { return await response.json() as T; }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (response.status === 204 && !schema) return undefined as T;
+    try {
+      const payload: unknown = await response.json();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      return schema ? schema.parse(payload) : payload as T;
+    }
     catch {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       throw new ApiError('INVALID_REQUEST', response.status, false);
@@ -112,6 +129,45 @@ export class ApiClient {
   async logout(): Promise<void> {
     try { await this.request('/api/auth/logout', 'POST', {}); }
     finally { this.csrfToken = undefined; }
+  }
+  getGoogleClient(signal?: AbortSignal): Promise<GoogleClientResponse> {
+    return this.request('/api/admin/google/client', 'GET', undefined, signal, undefined, googleClientResponseSchema);
+  }
+  putGoogleClient(input: PutGoogleClientRequest, signal?: AbortSignal): Promise<PutGoogleClientResponse> {
+    // Never cache/replay this request: it contains the client secret and reauthentication password.
+    const body = input.json !== undefined
+      ? { json: input.json, currentPassword: input.currentPassword }
+      : { clientId: input.clientId, clientSecret: input.clientSecret, currentPassword: input.currentPassword };
+    return this.request('/api/admin/google/client', 'PUT', body, signal, undefined, putGoogleClientResponseSchema);
+  }
+  listGoogleAccounts(signal?: AbortSignal): Promise<ListGoogleAccountsResponse> {
+    return this.request('/api/admin/google/accounts', 'GET', undefined, signal, undefined, listGoogleAccountsResponseSchema);
+  }
+  async connectGoogleAccount(signal?: AbortSignal): Promise<void> {
+    const { authUrl } = await this.request('/api/admin/google/connect', 'POST', {}, signal, undefined, connectGoogleAccountResponseSchema);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    // OAuth nonce uses SameSite=Lax: a top-level navigation, never a fetch or popup flow.
+    this.navigate(authUrl);
+  }
+  checkGoogleAccount(id: string, signal?: AbortSignal): Promise<CheckGoogleAccountResponse> {
+    return this.request(`/api/admin/google/accounts/${segment(id)}/check`, 'POST', {}, signal, undefined, checkGoogleAccountResponseSchema);
+  }
+  updateGoogleAccount(id: string, input: UpdateGoogleAccountRequest, signal?: AbortSignal): Promise<UpdateGoogleAccountResponse> {
+    const { disabled, isDefault } = input;
+    return this.request(`/api/admin/google/accounts/${segment(id)}`, 'PATCH', { disabled, isDefault }, signal, undefined, updateGoogleAccountResponseSchema);
+  }
+  setDefaultGoogleAccount(id: string, signal?: AbortSignal): Promise<UpdateGoogleAccountResponse> {
+    return this.updateGoogleAccount(id, { isDefault: true }, signal);
+  }
+  setGoogleAccountDisabled(id: string, disabled: boolean, signal?: AbortSignal): Promise<UpdateGoogleAccountResponse> {
+    return this.updateGoogleAccount(id, { disabled }, signal);
+  }
+  deleteGoogleAccount(id: string, signal?: AbortSignal): Promise<DeleteGoogleAccountResponse> {
+    return this.request(`/api/admin/google/accounts/${segment(id)}`, 'DELETE', {}, signal, undefined, deleteGoogleAccountResponseSchema);
+  }
+  changeShareAccount(id: string, input: ChangeShareAccountRequest, signal?: AbortSignal): Promise<ChangeShareAccountResponse> {
+    const { accountId, expectedAccountId } = input;
+    return this.request(`/api/admin/shares/${segment(id)}/account`, 'POST', { accountId, expectedAccountId }, signal, undefined, changeShareAccountResponseSchema);
   }
   listShares(signal?: AbortSignal): Promise<ListSharesResponse> { return this.request('/api/admin/shares', 'GET', undefined, signal); }
   createShare(input: CreateShareRequest, key?: string): Promise<CreateShareResponse> { return this.request('/api/admin/shares', 'POST', input, undefined, key); }

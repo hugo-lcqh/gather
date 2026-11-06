@@ -11,6 +11,8 @@ const share: AdminShareDto = { id: 'share-1', slug: 'event', title: 'Ngày hội
 function fixture(shares: AdminShareDto[] = []) {
   const api = new ApiClient();
   vi.spyOn(api, 'listShares').mockResolvedValue({ shares });
+  vi.spyOn(api, 'getGoogleClient').mockResolvedValue({ configured: false, source: null, clientIdHint: null, redirectUri: 'https://gather.example/api/admin/google/callback' });
+  vi.spyOn(api, 'listGoogleAccounts').mockResolvedValue({ accounts: [{ id: 'env', email: 'env@example.com', displayName: 'Drive từ env', status: 'active', isDefault: true, rootFolderId: 'root', shareCount: 0, quota: null }] });
   vi.spyOn(api, 'getAnalytics').mockRejectedValue(new ApiError('DRIVE_UNAVAILABLE', 503, true));
   vi.spyOn(api, 'listUploaders').mockResolvedValue({ generatedAt: now, uploaders: [], nextCursor: null });
   vi.spyOn(api, 'listAdminUploads').mockResolvedValue({ generatedAt: now, uploads: [], nextCursor: null });
@@ -39,7 +41,7 @@ describe('share destination and recovery', () => {
     fireEvent.change(title(), { target: { value: '  Ngày hội  ' } });
     expect(screen.getByText('Team Uploads / Ngày hội')).toBeInTheDocument();
     submit(); await flush();
-    expect(create).toHaveBeenCalledWith({ title: 'Ngày hội', folderMode: 'auto', maxFileBytes: 10 * 1024 ** 3 }, expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
+    expect(create).toHaveBeenCalledWith({ title: 'Ngày hội', folderMode: 'auto', accountId: 'env', maxFileBytes: 10 * 1024 ** 3 }, expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
     expect(create.mock.calls[0][0]).not.toHaveProperty('folderId');
     expect(title()).toHaveValue(''); expect(auto()).toBeChecked();
   });
@@ -51,7 +53,7 @@ describe('share destination and recovery', () => {
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: folder } });
     fireEvent.change(pin(), { target: { value: '1234' } });
     submit(); await flush();
-    expect(create).toHaveBeenCalledWith({ title: 'Manual / title', folderMode: 'manual', folderId: 'folder_123', maxFileBytes: 10 * 1024 ** 3, passcode: '1234' }, expect.any(String));
+    expect(create).toHaveBeenCalledWith({ title: 'Manual / title', folderMode: 'manual', folderId: 'folder_123', accountId: 'env', maxFileBytes: 10 * 1024 ** 3, passcode: '1234' }, expect.any(String));
     expect(auto()).toBeChecked(); expect(pin()).toHaveValue('');
   });
 
@@ -60,7 +62,7 @@ describe('share destination and recovery', () => {
     fireEvent.change(title(), { target: { value: 'Event' } }); fireEvent.click(manual());
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: 'https://evil.example/folder' } });
     submit(); await flush();
-    expect(screen.getByRole('alert')).toHaveTextContent('Folder chưa hợp lệ'); expect(create).not.toHaveBeenCalled();
+    expect(within(screen.getByLabelText('Tên link').closest('form')!).getByRole('alert')).toHaveTextContent('Folder chưa hợp lệ'); expect(create).not.toHaveBeenCalled();
     fireEvent.click(auto()); fireEvent.click(manual());
     expect(screen.getByLabelText('Google Drive Folder ID / URL')).toHaveValue('https://evil.example/folder');
     expect(() => parseDriveFolder('https://user@drive.google.com/drive/folders/id')).toThrow();
@@ -69,7 +71,7 @@ describe('share destination and recovery', () => {
   it.each(['Event/child', '..', 'Event\\child'])('validates auto title %s locally with the shared validator', async (value) => {
     const { api, create } = fixture(); render(<AdminDashboard api={api} />); await flush();
     fireEvent.change(title(), { target: { value } }); submit(); await flush();
-    expect(screen.getByRole('alert')).toHaveTextContent('Tên thư mục'); expect(create).not.toHaveBeenCalled();
+    expect(within(screen.getByLabelText('Tên link').closest('form')!).getByRole('alert')).toHaveTextContent('Tên thư mục'); expect(create).not.toHaveBeenCalled();
   });
 
   it('locks every payload control while busy and prevents overlapping submissions', async () => {
@@ -134,7 +136,7 @@ describe('share destination and recovery', () => {
     render(<AdminDashboard api={api} />); await flush();
     fireEvent.change(title(), { target: { value: 'Event' } }); submit(); await flush();
     expect(screen.queryByRole('button', { name: 'Thử lại tạo link' })).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Làm mới danh sách');
+    expect(within(screen.getByLabelText('Tên link').closest('form')!).getByRole('alert')).toHaveTextContent('Làm mới danh sách');
     expect(title()).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); expect(create).toHaveBeenCalledOnce();
   });

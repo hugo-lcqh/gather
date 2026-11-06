@@ -75,6 +75,56 @@ describe('reconciliation', () => {
     expect((await run()).failed).toBe(1);
     expect(db.getUpload(upload.id)).toMatchObject({ status: 'failed', last_error_code: 'UPLOAD_MISMATCH', reserved_bytes: 0, session_ciphertext: null });
   });
+  it('reconciles the saved account/folder after the share moves to a different account', async () => {
+    const upload = await ready();
+    const accountId = randomUUID();
+    db.connection.prepare(`INSERT INTO google_accounts
+      (id,email,display_name,permission_id,oauth_client_id,root_folder_id,root_folder_request_id,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,'deleted',?,?)`).run(accountId, 'test@example.com', 'Test', accountId,
+      'client', 'root', randomUUID(), now.toISOString(), now.toISOString());
+    db.connection.prepare('UPDATE shares SET account_id = ?, folder_id = ? WHERE id = ?').run(accountId, 'new-folder', shareId);
+    const forAccount = vi.fn((id: string | null) => {
+      expect(id).toBeNull();
+      return drive;
+    });
+    service = new UploadService({ db, driveRegistry: { forAccount }, cipher: service.cipher, instanceId: 'instance', clock: () => now });
+    stale();
+    expect((await run()).completed).toBe(1);
+    expect(forAccount).toHaveBeenCalledExactlyOnceWith(null);
+    expect(drive.verifyFile).toHaveBeenCalledWith(expect.objectContaining({ uploadId: upload.id, folderId: 'folder' }));
+  });
+  it('defers unavailable account resolution until the fixed reservation deadline', async () => {
+    const upload = await ready();
+    const forAccount = vi.fn(() => { throw new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE'); });
+    service = new UploadService({ db, driveRegistry: { forAccount }, cipher: service.cipher, instanceId: 'instance', clock: () => now });
+    now = new Date(now.getTime() + 16 * 60_000);
+    expect(await run()).toMatchObject({ deferred: 1, failed: 0 });
+    expect(db.getUpload(upload.id)).toMatchObject({ status: 'ready', reserved_bytes: 100 });
+    expect(drive.verifyFile).not.toHaveBeenCalled();
+    stale();
+    expect(await run()).toMatchObject({ expired: 1, failed: 0 });
+    expect(db.reservedBytes()).toBe(0);
+  });
+  it('defers verification auth failures rather than classifying them as file failures', async () => {
+    const upload = await ready();
+    drive.verifyFile = vi.fn().mockRejectedValue(new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE', false, 401));
+    now = new Date(now.getTime() + 16 * 60_000);
+    expect(await run()).toMatchObject({ deferred: 1, failed: 0 });
+    expect(db.getUpload(upload.id)).toMatchObject({ status: 'ready', reserved_bytes: 100 });
+    stale();
+    expect((await run()).expired).toBe(1);
+  });
+  it('does not infer a legacy unknown folder from the current share or env', async () => {
+    const upload = await ready();
+    db.connection.prepare('UPDATE uploads SET folder_id = NULL WHERE id = ?').run(upload.id);
+    now = new Date(now.getTime() + 16 * 60_000);
+    expect(await run()).toMatchObject({ deferred: 1, failed: 0 });
+    expect(drive.verifyFile).not.toHaveBeenCalled();
+    expect(db.reservedBytes()).toBe(100);
+    stale();
+    expect((await run()).expired).toBe(1);
+    expect(db.reservedBytes()).toBe(0);
+  });
   it('uses a durable lease, skips competing jobs and recovers after lease expiry', async () => {
     await ready(); stale();
     const token = store.acquireLease(now, 1000)!;

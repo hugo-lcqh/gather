@@ -40,6 +40,7 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/server/schema.sql ./server/schema.sql
 COPY --from=build /app/server/schema-v2.sql ./server/schema-v2.sql
 COPY --from=build /app/server/schema-v3.sql ./server/schema-v3.sql
+COPY --from=build /app/server/schema-v4.sql ./server/schema-v4.sql
 RUN mkdir -p /app/data \
     && chown node:node /app/data \
     && chmod 0700 /app/data

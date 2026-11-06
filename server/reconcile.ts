@@ -38,7 +38,7 @@ export async function reconcileUploads(options: ReconciliationOptions): Promise<
         continue;
       }
       try {
-        await service.drive.verifyFile(service.metadata(upload));
+        await service.driveForUpload(upload).verifyFile(service.metadata(upload));
         if (!store.renewLease(token, clock(), leaseMs)) break;
         const current = service.db.getUpload(upload.id);
         if (!current || current.status !== upload.status || current.updated_at !== upload.updated_at) { result.deferred++; continue; }
@@ -61,6 +61,10 @@ export async function reconcileUploads(options: ReconciliationOptions): Promise<
           // forget the capability, but never delete a possibly completed Drive file.
           const next = current.status === 'cancel_requested' ? 'cancelled' : 'expired';
           if (service.db.updateUpload(current.id, current.status, next)) result[next]++;
+        } else if (error instanceof GoogleDriveError && error.code === 'DRIVE_AUTH_UNAVAILABLE') {
+          // Resolving credentials is not evidence of file corruption. Retain the
+          // reservation until the same fixed deadline as other unavailable checks.
+          result.deferred++;
         } else if (error instanceof GoogleDriveError && !error.retryable
           && error.code === 'DRIVE_UNAVAILABLE' && error.httpStatus === 404) {
           // A preallocated ID may not exist yet while the browser is still uploading.

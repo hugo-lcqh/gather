@@ -7,11 +7,14 @@ import type { ErrorCode, UploadStatus } from '../shared/contracts.js';
 
 export interface ShareRecord {
   id: string; slug: string; title: string; folder_id: string;
+  /** Legacy in-memory callers may omit this; persisted NULL always means env. */
+  account_id?: string | null;
   passcode_hash: string | null; max_file_bytes: number; expires_at: string | null;
   created_at: string; active: boolean;
 }
 export interface UploadRecord {
   id: string; share_id: string | null; member_id: string | null; sender_id: string | null;
+  account_id: string | null; folder_id: string | null;
   idempotency_key: string; request_hash: string; drive_file_id: string | null;
   uploader_name: string; file_name: string; file_size: number; mime_type: string;
   status: UploadStatus; google_offset: number; reserved_bytes: number;
@@ -78,7 +81,7 @@ function strictKeys(value: object, keys: readonly string[]): void {
     if (typeof key !== 'string' || !keys.includes(key)) throw new TypeError('Unknown database field');
   }
 }
-function schemaSql(version: 1 | 2 | 3): string {
+function schemaSql(version: 1 | 2 | 3 | 4): string {
   // Source execution uses adjacent files; bundled deployments keep server/schema*.sql.
   const file = version === 1 ? 'schema.sql' : `schema-v${version}.sql`;
   const adjacent = new URL(`./${file}`, import.meta.url);
@@ -116,8 +119,8 @@ export class UploaderDatabase {
     this.transaction(() => {
       this.connection.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT');
       const versions = this.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[];
-      if (versions.some(({ version }, index) => version !== index + 1 || (version !== 1 && version !== 2 && version !== 3))) throw new Error('Unsupported database schema version');
-      for (const version of [1, 2, 3] as const) {
+      if (versions.some(({ version }, index) => version !== index + 1 || (version !== 1 && version !== 2 && version !== 3 && version !== 4))) throw new Error('Unsupported database schema version');
+      for (const version of [1, 2, 3, 4] as const) {
         if (versions.some((applied) => applied.version === version)) continue;
         this.connection.exec(schemaSql(version));
         this.connection.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(version, this.now());
@@ -211,8 +214,10 @@ export class UploaderDatabase {
     if (limits.availableBytes !== undefined && (!Number.isSafeInteger(limits.availableBytes) || limits.availableBytes < 0)) throw new TypeError('Invalid available bytes');
     return this.transaction(() => {
       const now = this.now();
+      // Destination authority is read under the same immediate lock as INSERT.
+      // A concurrent account switch commits either wholly before or after this snapshot.
+      const share = shareId ? this.getShare(shareId) : undefined;
       if (shareId) {
-        const share = this.getShare(shareId);
         if (!share) throw new DatabaseConflictError('NOT_FOUND');
         if (!share.active) throw new DatabaseConflictError('SHARE_INACTIVE');
         if (share.expires_at && share.expires_at <= now) throw new DatabaseConflictError('SHARE_EXPIRED');
@@ -240,6 +245,9 @@ export class UploaderDatabase {
         if (existing.request_hash !== hash) throw new DatabaseConflictError('CONFLICT');
         return existing;
       }
+      // Member-only legacy rows may be replayed unchanged, but new admissions
+      // must have an authoritative folder; NULL must never mean "use env folder".
+      if (!share) throw new DatabaseConflictError('NOT_FOUND');
       const active = (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE reserved_bytes > 0').get() as { count: number }).count;
       const memberActive = memberId ? (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE member_id = ? AND reserved_bytes > 0').get(memberId) as { count: number }).count : 0;
       const senderActive = senderId ? (this.connection.prepare('SELECT count(*) AS count FROM uploads WHERE sender_id = ? AND reserved_bytes > 0').get(senderId) as { count: number }).count : 0;
@@ -250,8 +258,8 @@ export class UploaderDatabase {
       const driveId = input.drive_file_id == null ? null : nonempty(input.drive_file_id, 'drive_file_id');
       const lease = new Date(Date.parse(now) + 24 * 60 * 60 * 1000).toISOString();
       this.connection.prepare(`INSERT INTO uploads
-        (id,share_id,member_id,sender_id,idempotency_key,request_hash,drive_file_id,uploader_name,file_name,file_size,mime_type,reserved_bytes,lease_expires_at,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shareId, memberId, senderId, key, hash, driveId, uploader, fileName, size, input.mime_type, size, lease, now, now);
+        (id,share_id,member_id,sender_id,idempotency_key,request_hash,drive_file_id,uploader_name,file_name,file_size,mime_type,reserved_bytes,lease_expires_at,created_at,updated_at,account_id,folder_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shareId, memberId, senderId, key, hash, driveId, uploader, fileName, size, input.mime_type, size, lease, now, now, share.account_id ?? null, share.folder_id);
       return this.getUpload(id)!;
     });
   }

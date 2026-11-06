@@ -9,7 +9,7 @@ describe('Docker runtime migration packaging', () => {
   const runtime = dockerfile.split(/^FROM[^\r\n]+\s+AS\s+runtime\s*$/imu)[1] ?? '';
   const instructions = runtime.split(/\r?\n/u).map((line) => line.trim());
 
-  it.each(['schema.sql', 'schema-v2.sql', 'schema-v3.sql'])('copies %s into the bundled-server SQL fallback directory', (file) => {
+  it.each(['schema.sql', 'schema-v2.sql', 'schema-v3.sql', 'schema-v4.sql'])('copies %s into the bundled-server SQL fallback directory', (file) => {
     expect(instructions).toContain(`COPY --from=build /app/server/${file} ./server/${file}`);
     expect(readFileSync(resolve('server', file), 'utf8').trim()).not.toBe('');
   });
@@ -106,7 +106,7 @@ describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('built Docker image (offli
       import Database from 'better-sqlite3';
       assert.equal(process.getuid(), 1000);
       assert.equal(process.cwd(), '/app');
-      for (const file of ['schema.sql', 'schema-v2.sql', 'schema-v3.sql']) {
+      for (const file of ['schema.sql', 'schema-v2.sql', 'schema-v3.sql', 'schema-v4.sql']) {
         assert.ok(readFileSync('/app/server/' + file, 'utf8').trim().length > 0);
         // No SQL next to the bundle: startup must use db.ts's server/ fallback.
         assert.equal(existsSync('/app/dist/server/' + file), false);
@@ -118,7 +118,7 @@ describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('built Docker image (offli
       const database = new Database('/app/data/uploader.sqlite', { readonly: true, fileMustExist: true });
       try {
         assert.deepEqual(database.prepare('SELECT version FROM schema_migrations ORDER BY version').all(), [
-          { version: 1 }, { version: 2 }, { version: 3 },
+          { version: 1 }, { version: 2 }, { version: 3 }, { version: 4 },
         ]);
         assert.ok(database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'share_creation_requests'").get());
       } finally {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, ArrowUpRight, LockKeyhole } from 'lucide-react';
-import type { ShareDto } from '../shared/contracts';
+import type { GoogleCallbackErrorCode, ShareDto } from '../shared/contracts';
 import { ApiClient, ApiError } from './api';
 import { AdminDashboard, safeError } from './AdminDashboard';
 import { UploadWorkspace, defaultMachineFactory } from './UploadWorkspace';
@@ -114,7 +114,35 @@ function MemberView({ api, slug, createMachine, headerDestination }: { api: ApiC
   </section>;
 }
 
+const callbackMessages: Record<GoogleCallbackErrorCode, string> = {
+  OAUTH_CLIENT_NOT_CONFIGURED: 'Chưa cấu hình ứng dụng Google. Đăng nhập để hoàn tất thiết lập.',
+  OAUTH_CALLBACK_INVALID: 'Không thể xác nhận kết quả kết nối Google. Hãy bắt đầu kết nối lại.',
+  OAUTH_STATE_INVALID: 'Phiên kết nối Google đã hết hạn hoặc không hợp lệ. Hãy kết nối lại.',
+  OAUTH_DENIED: 'Bạn đã hủy cấp quyền Google. Có thể kết nối lại khi sẵn sàng.',
+  OAUTH_TOKEN_INVALID: 'Google chưa cấp thông tin truy cập hợp lệ. Hãy kết nối lại.',
+  SCOPE_NOT_GRANTED: 'Chưa được cấp đủ quyền Drive. Kết nối lại và đánh dấu ô quyền Google Drive.',
+  ACCOUNT_LIMIT_REACHED: 'Đã đạt giới hạn 10 tài khoản Google.',
+  DRIVE_AUTH_UNAVAILABLE: 'Không thể xác thực với Google Drive. Hãy kết nối lại tài khoản.',
+  DRIVE_UNAVAILABLE: 'Chưa thể kết nối Google Drive. Hãy thử kết nối lại sau.',
+};
+function googleCallbackMessage() {
+  const query = new URLSearchParams(window.location.search);
+  if (query.getAll('google').length !== 1) return '';
+  if (query.get('google') === 'connected') return 'Đã kết nối tài khoản Google. Đăng nhập nếu cần để xem tài khoản.';
+  if (query.get('google') !== 'error') return '';
+  const code = query.getAll('code').length === 1 ? query.get('code') : null;
+  return code && Object.hasOwn(callbackMessages, code) ? callbackMessages[code as GoogleCallbackErrorCode] : 'Không thể hoàn tất kết nối Google. Hãy bắt đầu kết nối lại.';
+}
+
 function AdminView({ api, activity, headerActions }: { api: ApiClient; activity: boolean; headerActions: HTMLDivElement | null }) {
+  // Capture once before URL cleanup; keep the safe result across the login boundary.
+  const [googleBanner, setGoogleBanner] = useState(googleCallbackMessage);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!['google', 'code', 'state', 'error', 'error_description'].some((name) => url.searchParams.has(name))) return;
+    for (const name of ['google', 'code', 'state', 'error', 'error_description']) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  }, []);
   const [authenticated, setAuthenticated] = useState(false);
   const [checking, setChecking] = useState(true);
   const [password, setPassword] = useState('');
@@ -143,6 +171,7 @@ function AdminView({ api, activity, headerActions }: { api: ApiClient; activity:
   return <section className="admin-layout">
     {authenticated && headerActions && createPortal(<button disabled={busy} onClick={() => { void logout(); }}>Đăng xuất</button>, headerActions)}
     {(!activity || !authenticated) && <div className="admin-heading"><div><p className="eyebrow">GATHER / QUẢN TRỊ</p><h1>Không gian của nhóm.</h1></div></div>}
+    {googleBanner && <div className="notice"><p role="status">{googleBanner}</p><button onClick={() => setGoogleBanner('')}>Đóng thông báo Google</button></div>}
     <Notice>{error}</Notice>
     {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> : authenticated ? <AdminDashboard api={api} activity={activity} /> : <div className="login-panel"><LockKeyhole className="section-icon" aria-hidden="true" /><h2>Chào mừng trở lại.</h2><p className="muted">Đăng nhập để tạo và quản lý link nhận file.</p><form className="stack" onSubmit={login}><label>Mật khẩu Admin<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="primary" disabled={busy}>{busy ? 'Đang đăng nhập…' : 'Đăng nhập Admin'}<ArrowUpRight aria-hidden="true" /></button></form></div>}
   </section>;

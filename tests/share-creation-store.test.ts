@@ -1,5 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { GoogleAccountsStore } from '../server/google-accounts-store.js';
+import { SecretCipher } from '../server/secret-cipher.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UploaderDatabase } from '../server/db.js';
@@ -33,6 +36,7 @@ beforeEach(() => {
   store = new ShareCreationStore(db, clock);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   db.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -88,8 +92,44 @@ describe('durable share request reservations', () => {
     expect(shareCreationRequestHash({ ...base, passcode: '1234' })).toBe(shareCreationRequestHash({ ...base, passcode: '5678' }));
     expect(shareCreationRequestHash(base)).not.toBe(shareCreationRequestHash({ ...base, passcode: '1234' }));
   });
+  it('binds the canonical account in new hashes, not mutable roots or explicit/omitted syntax', () => {
+    const base = { title: 'Title', folderMode: 'auto' as const };
+    expect(shareCreationRequestHash(base)).toBe(shareCreationRequestHash({ ...base, accountId: 'env' }));
+    expect(shareCreationRequestHash({ ...base, accountId: KEY })).toBe(shareCreationRequestHash(base, KEY));
+    expect(shareCreationRequestHash(base, KEY)).not.toBe(shareCreationRequestHash(base));
+    expect(shareCreationRequestHash(base, KEY)).not.toBe(shareCreationRequestHash(base, OTHER_KEY));
+  });
+  it('atomically snapshots default/root, rejects explicit account changes, and publishes account provenance', () => {
+    const accounts = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1));
+    accounts.saveClient({ clientId: 'client', clientSecret: 'test-secret' });
+    const pending = accounts.upsertAccount({ email: 'test@example.test', displayName: 'Test', permissionId: 'owner',
+      oauthClientId: 'client', refreshToken: 'test-refresh', rootFolderId: 'account_root' });
+    const account = accounts.activateAccount(pending.id, pending.updated_at);
+    const original = store.reserve(input({ parent_folder_id: null }), false);
+    expect(original).toMatchObject({ account_id: account.id, parent_folder_id: 'account_root' });
+    db.connection.prepare('UPDATE google_accounts SET root_folder_id = ?, is_default = 0 WHERE id = ?').run('changed_root', account.id);
+    expect(store.reserve(input(), false)).toEqual(original);
+    expect(() => store.reserve(input({ account_id: null }))).toThrow('CONFLICT');
+    const claim = store.claim(KEY)!;
+    store.saveFolderId(KEY, claim.lease_token!, 'child');
+    expect(store.complete(KEY, claim.lease_token!)?.account_id).toBe(account.id);
+    expect(db.getShare(original.share_id)?.account_id).toBe(account.id);
+    expect(store.get(KEY)?.request_hash).toBe(original.request_hash);
+  });
+  it('retains v3 hashes on reserve and refuses legacy hashes attached to DB accounts', () => {
+    const original = store.reserve(input());
+    const legacy = createHash('sha256').update(JSON.stringify([1, 'auto', original.title, null, 10737418240, null, false])).digest('hex');
+    db.connection.prepare('UPDATE share_creation_requests SET request_hash = ? WHERE idempotency_key = ?').run(legacy, KEY);
+    expect(store.reserve(input({ parent_folder_id: 'different_root' }), false).request_hash).toBe(legacy);
+    expect(() => store.reserve(input({ account_id: OTHER_KEY }))).toThrow('CONFLICT');
+    const accounts = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1));
+    const account = accounts.upsertAccount({ email: 'test@example.test', displayName: 'Test', permissionId: 'owner',
+      oauthClientId: 'client', refreshToken: 'test-refresh', rootFolderId: 'account_root' });
+    db.connection.prepare('UPDATE share_creation_requests SET account_id = ? WHERE idempotency_key = ?').run(account.id, KEY);
+    expect(() => store.reserve(input())).toThrow('CONFLICT');
+  });
   it.each([
-    { title: 'bad/name' }, { title: 'bad\u0000name' }, { parent_folder_id: '../root' },
+    { account_id: 'not-an-account' }, { title: 'bad/name' }, { title: 'bad\u0000name' }, { parent_folder_id: '../root' },
     { folder_id: 'not_preallocated' }, { folder_name: 'other' }, { max_file_bytes: 0 },
     { expires_at: '2026-11-04' }, { passcode_hash: 'raw-pin' }, { share_slug: 'bad/slug' },
     { request_id: 'not-uuid' }, { share_id: 'not-uuid' }, { idempotency_key: 'not-uuid' },
@@ -125,6 +165,73 @@ describe('durable share request reservations', () => {
 });
 
 describe('lease fencing and atomic completion', () => {
+  it.each(['disabled', 'needs_reauth', 'provisioning', 'deleted', 'client-changed', 'client-missing'])
+  ('rechecks %s account admission at completion and keeps the exact pending snapshot', reason => {
+    const accounts = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1));
+    accounts.saveClient({ clientId: 'client', clientSecret: 'test-secret' });
+    store = new ShareCreationStore(db, clock, () => {
+      expect(db.connection.inTransaction).toBe(true);
+      return accounts.getClientId();
+    });
+    const pending = accounts.upsertAccount({ email: 'test@example.test', displayName: 'Test', permissionId: 'owner',
+      oauthClientId: 'client', refreshToken: 'test-refresh', rootFolderId: 'account_root' });
+    const account = accounts.activateAccount(pending.id, pending.updated_at);
+    const claimed = reserveAndClaim({ account_id: account.id });
+    store.saveFolderId(KEY, claimed.lease_token!, 'saved_child');
+    const snapshot = store.get(KEY);
+    if (reason === 'disabled') accounts.updateAccount(account.id, { disabled: true });
+    else if (reason === 'client-changed') db.connection.prepare("UPDATE google_oauth_client SET client_id='other-client'").run();
+    else if (reason === 'client-missing') db.connection.prepare('DELETE FROM google_oauth_client').run();
+    else db.connection.prepare('UPDATE google_accounts SET status=?,is_default=0 WHERE id=?').run(reason, account.id);
+    expect(() => store.complete(KEY, claimed.lease_token!)).toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(db.listShares()).toEqual([]);
+    expect(store.get(KEY)).toEqual(snapshot);
+  });
+
+  it.each([undefined, 'unrelated-process-client'])('uses the injected env Web client ahead of DB/process client %s inside completion transaction', processClient => {
+    vi.stubEnv('GOOGLE_WEB_CLIENT_ID', processClient);
+    vi.stubEnv('GOOGLE_WEB_CLIENT_SECRET', processClient === undefined ? undefined : 'test-process-secret');
+    const cipher = new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1);
+    new GoogleAccountsStore(db, cipher).saveClient({ clientId: 'db-client', clientSecret: 'test-db-secret' });
+    const accounts = new GoogleAccountsStore(db, cipher, { envWebClient: { clientId: 'env-client', clientSecret: 'test-env-secret' } });
+    const resolver = vi.fn(() => {
+      expect(db.connection.inTransaction).toBe(true);
+      return accounts.getClientId();
+    });
+    store = new ShareCreationStore(db, clock, resolver);
+    const pending = accounts.upsertAccount({ email: 'test@example.test', displayName: 'Test', permissionId: 'owner',
+      oauthClientId: 'env-client', refreshToken: 'test-refresh', rootFolderId: 'account_root' });
+    const account = accounts.activateAccount(pending.id, pending.updated_at);
+    const claimed = reserveAndClaim({ account_id: account.id });
+    store.saveFolderId(KEY, claimed.lease_token!, 'saved_child');
+    expect(store.complete(KEY, claimed.lease_token!)?.account_id).toBe(account.id);
+    expect(resolver).toHaveBeenCalledOnce();
+  });
+
+  it.each(['released', 'expired'])('cannot publish a %s pending request after account deletion, even with a fresh lease', state => {
+    const accounts = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1), { clock });
+    accounts.saveClient({ clientId: 'client', clientSecret: 'test-secret' });
+    const pending = accounts.upsertAccount({ email: 'test@example.test', displayName: 'Test', permissionId: 'owner',
+      oauthClientId: 'client', refreshToken: 'test-refresh', rootFolderId: 'account_root' });
+    const account = accounts.activateAccount(pending.id, pending.updated_at);
+    const claimed = reserveAndClaim({ account_id: account.id });
+    store.saveFolderId(KEY, claimed.lease_token!, 'saved_child');
+    if (state === 'released') store.release(KEY, claimed.lease_token!);
+    else now += SHARE_CREATION_LEASE_MS;
+    const snapshot = store.get(KEY)!;
+    accounts.deleteAccount(account.id);
+    expect(accounts.getAccount(account.id)?.status).toBe('deleted');
+    expect(store.get(KEY)).toEqual(snapshot);
+    expect(store.complete(KEY, claimed.lease_token!)).toBeUndefined();
+    const retry = store.claim(KEY)!;
+    const retriedSnapshot = store.get(KEY);
+    expect(() => store.complete(KEY, retry.lease_token!)).toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(store.get(KEY)).toEqual(retriedSnapshot);
+    expect(store.get(KEY)).toMatchObject({ account_id: snapshot.account_id, parent_folder_id: snapshot.parent_folder_id,
+      folder_id: snapshot.folder_id, request_id: snapshot.request_id, share_id: snapshot.share_id, request_hash: snapshot.request_hash });
+    expect(db.listShares()).toEqual([]);
+  });
+
   it('allows only one owner across connections and fences all stale mutations', () => {
     const first = reserveAndClaim();
     const secondDb = new UploaderDatabase(join(directory, 'test.sqlite'), clock);

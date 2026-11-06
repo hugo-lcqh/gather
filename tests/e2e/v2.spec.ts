@@ -11,6 +11,10 @@ import type { ShareRecord, UploadRecord } from '../../server/db.js';
 import { DriveStatusCache } from '../../server/drive-status.js';
 import { DashboardStore } from '../../server/dashboard-store.js';
 import { GoogleDriveError } from '../../server/google.js';
+import { EnvDriveRegistry } from '../../server/drive-registry.js';
+import { GoogleAccountsStore } from '../../server/google-accounts-store.js';
+import { GoogleOAuthService } from '../../server/google-oauth.js';
+import { SecretCipher } from '../../server/secret-cipher.js';
 import type { UploadMetadata } from '../../server/google.js';
 import { SessionCipher } from '../../server/upload-store.js';
 import { UploadService } from '../../server/uploads.js';
@@ -51,6 +55,9 @@ const test = base.extend<{ app: Harness }>({
         if (folderId === 'forbidden-folder') throw new GoogleDriveError('INVALID_FOLDER');
         return { folderId, ownerPermissionId: 'qa-owner', storageQuota: {} };
       },
+      getAboutUser: async () => ({ user: { permissionId: 'qa-owner', emailAddress: 'env@example.test', displayName: 'Environment' }, storageQuota: { limit: null, usage: null } }),
+      createFolder: async () => { throw new Error('Folder creation outside v2 regression'); },
+      createAppRootFolder: async () => { throw new Error('Root creation outside v2 regression'); },
       generateFileId: async () => `qa-${randomUUID()}`,
       createResumableUploadSession: async (meta: UploadMetadata) => {
         metadata.set(meta.uploadId, meta);
@@ -73,7 +80,17 @@ const test = base.extend<{ app: Harness }>({
     };
     const telemetry = new UploadTelemetryStore({ clock });
     const dashboard = new DashboardStore(db, { clock: () => new Date(clock()), telemetry });
-    server.on('request', createApp({ appOrigin: origin, auth, uploads, telemetry, dashboard, driveStatus, staticDir: resolve('dist/web'), isReady: () => true }));
+    const registry = new EnvDriveRegistry(drive);
+    const accounts = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 19)]]), 1), {
+      envAccountConfigured: true, envWebClient: { clientId: 'synthetic-env-client', clientSecret: 'synthetic-env-secret' },
+    });
+    const noGoogle: typeof fetch = async () => { throw new Error('External Google request outside v2 regression'); };
+    const oauth = new GoogleOAuthService(accounts, { connect: async () => { throw new Error('OAuth outside v2 regression'); } }, { appOrigin: origin, fetch: noGoogle });
+    server.on('request', createApp({ appOrigin: origin, auth, uploads, telemetry, dashboard, driveStatus, driveRegistry: registry,
+      googleAccounts: { store: accounts, oauth, registry, fetch: noGoogle, envAccount: () => ({
+        id: 'env', email: 'env@example.test', displayName: 'Environment', status: 'active', isDefault: true,
+        rootFolderId: 'default-folder', shareCount: db.listShares().length, quota: null,
+      }) }, staticDir: resolve('dist/web'), isReady: () => true }));
     try { await use(app); }
     finally {
       verification.release();
