@@ -16,12 +16,20 @@ import { GoogleAccountsStore } from '../../server/google-accounts-store.js';
 import { GoogleOAuthService } from '../../server/google-oauth.js';
 import { SecretCipher } from '../../server/secret-cipher.js';
 import type { UploadMetadata } from '../../server/google.js';
+import type { GoogleAccountDto } from '../../shared/contracts.js';
 import { SessionCipher } from '../../server/upload-store.js';
 import { UploadService } from '../../server/uploads.js';
 import { UploadTelemetryStore } from '../../server/upload-telemetry.js';
 
 // Real built React UI, HTTP middleware, auth, SQLite, scheduler and telemetry.
 // Only Google is mocked. No live credentials, external media or performance benchmark.
+// Auth, upload capabilities and setup credentials must never enter retained artifacts.
+base.use({ trace: 'off', screenshot: 'off', video: 'off' });
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+base.beforeEach(async ({ context }) => {
+  // Individual media mocks override this catch-all; anything else fails closed.
+  await context.route(/^https:\/\/(?:[^/]+\.)?(?:googleapis\.com|google\.com|googleusercontent\.com|gstatic\.com)\//u, route => route.abort());
+});
 function deferred() {
   let release!: () => void;
   const promise = new Promise<void>((yes) => { release = yes; });
@@ -110,7 +118,6 @@ test('design: segmented themes, responsive screens, SPA history and activity-onl
   await expect(page.locator('.tile')).toHaveCount(4);
   await expect(page.locator('.brand-mark')).toHaveCSS('width', '13px');
   await expect(page.locator('.upload-panel h2')).toHaveCSS('font-size', '40px');
-  await page.screenshot({ path: test.info().outputPath('01-lam-quen.png'), fullPage: true });
   for (const width of [768, 600, 400, 360]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -130,13 +137,11 @@ test('design: segmented themes, responsive screens, SPA history and activity-onl
   await expect(page.locator('.destination-chip')).toHaveText(share.title);
   await expect(page.locator('.batch-percent')).toHaveCSS('font-size', '96px');
   await expect(page.locator('.batch-summary')).toHaveCSS('background-color', 'rgb(17, 20, 18)');
-  await page.screenshot({ path: test.info().outputPath('02-gui-file.png'), fullPage: true });
   await page.goto(`${app.origin}/admin`);
   await page.getByLabel('Mật khẩu Admin').fill(app.password);
   await page.getByRole('button', { name: 'Đăng nhập Admin', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Tạo link mới' })).toBeVisible();
   await expect(page.locator('.site-header').getByRole('button', { name: 'Đăng xuất' })).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath('03-admin-link.png'), fullPage: true });
   for (const width of [768, 600, 400, 360]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
@@ -145,7 +150,6 @@ test('design: segmented themes, responsive screens, SPA history and activity-onl
   await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
   await expect(page).toHaveURL(`${app.origin}/admin/activity`);
   await expect(stat(page, 'Tổng file')).toHaveText('0');
-  await page.screenshot({ path: test.info().outputPath('04-admin-hoat-dong.png'), fullPage: true });
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Tổng quan upload' })).toBeVisible();
   await page.goBack();
@@ -158,10 +162,33 @@ test('design: segmented themes, responsive screens, SPA history and activity-onl
   page.on('request', (request) => { if (/\/api\/admin\/(analytics|uploaders|uploads|drive-status)/u.test(request.url())) polls++; });
   await page.clock.runFor(30_000);
   expect(polls).toBe(0);
+  let googleReads = 0;
+  page.on('request', request => { if (/\/api\/admin\/google\/(client|accounts)(?:\?|$)/u.test(request.url())) googleReads++; });
+  const googleTab = page.getByRole('link', { name: 'Tài khoản Google', exact: true });
+  await expect(googleTab).toHaveAttribute('href', '/admin/google');
+  await googleTab.click();
+  await expect(page).toHaveURL(`${app.origin}/admin/google`);
+  await expect(page.getByRole('heading', { name: 'Ứng dụng OAuth', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Quản trị' }).locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(googleTab).toHaveAttribute('aria-current', 'page');
+  await expect.poll(() => googleReads).toBe(2);
+  await page.clock.runFor(30_000);
+  expect(googleReads).toBe(2);
+  expect(polls).toBe(0);
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Tạo link mới', exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'Tài khoản Google', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
   await expect.poll(() => polls).toBeGreaterThanOrEqual(4);
+  await expect(stat(page, 'Tổng file')).toHaveText('0');
+  await page.getByRole('link', { name: 'Tài khoản Google', exact: true }).click();
+  const stoppedPolls = polls;
+  await page.clock.runFor(30_000);
+  expect(polls).toBe(stoppedPolls);
+  await page.getByRole('link', { name: 'Hoạt động', exact: true }).click();
+  await expect(stat(page, 'Tổng file')).toHaveText('0');
   await page.getByRole('button', { name: 'Tối', exact: true }).click();
-  await page.screenshot({ path: test.info().outputPath('04-admin-dark.png'), fullPage: true });
   for (const theme of ['Sáng', 'Tối']) {
     await page.getByRole('button', { name: theme, exact: true }).click();
     const contrasts = await page.locator('.app').evaluate((element) => {
@@ -188,6 +215,155 @@ test('design: segmented themes, responsive screens, SPA history and activity-onl
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
   expect(errors).toEqual([]);
+});
+
+test('Google tab supports direct URLs, trailing slash and browser refresh', async ({ page, app }) => {
+  await login(page, app);
+  for (const path of ['/admin/google', '/admin/google/']) {
+    const response = await page.request.get(`${app.origin}${path}`);
+    expect.soft(response.status(), `SPA entry point ${path}`).toBe(200);
+    expect.soft(response.headers()['content-type'], `HTML entry point ${path}`).toContain('text/html');
+  }
+  await page.getByRole('link', { name: 'Tài khoản Google', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Tài khoản Google', exact: true })).toBeVisible();
+  const refreshed = await page.reload();
+  expect(refreshed?.status(), 'Refreshing the Google tab must serve the SPA').toBe(200);
+  await expect(page.getByRole('heading', { name: 'Tài khoản Google', exact: true })).toBeVisible();
+});
+
+async function assertContrast(page: Page, selectors: string[], appearance: string) {
+  const values = await page.evaluate((targets) => {
+    const luminance = (color: string) => {
+      const channels = color.match(/[\d.]+/gu)!.slice(0, 3).map(Number).map(value => {
+        const channel = value / 255;
+        return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+      });
+      return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+    };
+    return targets.flatMap(selector => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      if (!nodes.length) throw new Error(`Missing contrast target: ${selector}`);
+      return nodes.map(node => {
+        let surface: Element | null = node;
+        let background = 'rgba(0, 0, 0, 0)';
+        while (surface && background === 'rgba(0, 0, 0, 0)') {
+          background = getComputedStyle(surface).backgroundColor;
+          surface = surface.parentElement;
+        }
+        const foreground = luminance(getComputedStyle(node).color);
+        const back = luminance(background);
+        return { selector, ratio: (Math.max(foreground, back) + .05) / (Math.min(foreground, back) + .05) };
+      });
+    });
+  }, selectors);
+  for (const { selector, ratio } of values) expect(ratio, `${appearance}: ${selector}`).toBeGreaterThanOrEqual(4.5);
+}
+async function responsiveGoogle(page: Page, dialog = false) {
+  for (const width of [360, 400, 600, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `overflow at ${width}px`).toBe(true);
+    if (dialog) {
+      const bounds = await page.getByRole('dialog').boundingBox();
+      expect(bounds).not.toBeNull();
+      expect(bounds!.x).toBeGreaterThanOrEqual(0);
+      expect(bounds!.y).toBeGreaterThanOrEqual(0);
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+      expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(800);
+      expect(await page.getByRole('dialog').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    }
+  }
+}
+const appearances = [
+  { theme: 'Sáng', colorScheme: 'light' }, { theme: 'Tối', colorScheme: 'light' },
+  { theme: 'Tự động', colorScheme: 'light' }, { theme: 'Tự động', colorScheme: 'dark' },
+] as const;
+
+test('Google cards, dark OAuth island, native radios and delete dialog meet AA across all themes and breakpoints', async ({ page, app }) => {
+  const longEmail = `${'long-account-'.repeat(12)}@example.test`;
+  const accounts: GoogleAccountDto[] = [
+    { id: 'env', email: 'env@example.test', displayName: 'Environment', status: 'active', isDefault: true, rootFolderId: 'env-root', shareCount: 0, quota: null },
+    { id: '00000000-0000-4000-8000-000000000001', email: longEmail, displayName: 'Nhiếp ảnh 🎥 · 東京 · ế'.repeat(5), status: 'active', isDefault: false, rootFolderId: 'db-root', shareCount: 0, quota: { limit: '18446744073709551615', usage: '9007199254740993' } },
+    { id: '00000000-0000-4000-8000-000000000002', email: 'reauth@example.test', displayName: 'Needs consent', status: 'needs_reauth', isDefault: false, rootFolderId: null, shareCount: 0, quota: { limit: '0', usage: '0' }, health: { state: 'error', errorCode: 'DRIVE_AUTH_UNAVAILABLE' } },
+  ];
+  await page.route('**/api/admin/google/accounts', route => route.fulfill({ json: { accounts } }));
+  await page.route('**/api/admin/google/client', route => route.fulfill({ json: {
+    configured: true, source: 'env', clientIdHint: 'synthetic…hint',
+    redirectUri: `${app.origin}/${'very-long-redirect-segment/'.repeat(12)}callback`,
+  } }));
+  await login(page, app);
+  for (const appearance of appearances) {
+    const label = `${appearance.theme}/${appearance.colorScheme}`;
+    await page.emulateMedia({ colorScheme: appearance.colorScheme });
+    await page.getByRole('button', { name: appearance.theme, exact: true }).click();
+    await page.getByRole('link', { name: 'Tài khoản Google', exact: true }).click();
+    await expect(page.getByRole('article', { name: longEmail, exact: true })).toBeVisible();
+    const env = page.getByRole('article', { name: 'env@example.test', exact: true });
+    await expect(env.getByRole('button')).toHaveCount(1);
+    await expect(env.getByRole('button', { name: 'Kiểm tra env@example.test', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Thay cấu hình ứng dụng', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Còn 8 chỗ/u })).toBeVisible();
+    await expect(page.locator('.google-settings')).not.toContainText(/NaN|Infinity/u);
+    await expect(env.getByRole('progressbar')).toHaveCount(0);
+    await expect(page.getByRole('progressbar', { name: 'Dung lượng đã dùng của reauth@example.test', exact: true })).toHaveAttribute('value', '100');
+    await assertContrast(page, ['.gs-intro .muted', '.gs-account-identity h4', '.gs-badges .chip', '.google-account-quota > p', '.gs-warning', '.gs-oauth h3', '.gs-oauth dt', '.gs-oauth dd', '.gs-oauth .gs-dark-note', '.gs-oauth input', '.gs-oauth button', '.gs-icon.gs-delete'], label);
+    await responsiveGoogle(page);
+    const trigger = page.getByRole('button', { name: `Xóa ${longEmail}`, exact: true });
+    const size = await trigger.boundingBox();
+    expect(size!.width).toBeGreaterThanOrEqual(44); expect(size!.height).toBeGreaterThanOrEqual(44);
+    await trigger.focus(); await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading')).toBeFocused();
+    await assertContrast(page, ['.admin-dialog h2', '.admin-dialog li', '.admin-dialog .gs-warning', '.admin-dialog .google-danger'], label);
+    await responsiveGoogle(page, true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused();
+    await page.getByRole('link', { name: 'Link chia sẻ', exact: true }).click();
+    const picker = page.getByRole('group', { name: 'Lưu vào tài khoản', exact: true });
+    await expect(picker.getByRole('radio', { name: 'env@example.test', exact: true })).toBeChecked();
+    await expect(picker.getByRole('radio', { name: 'reauth@example.test', exact: true })).toBeDisabled();
+    await expect(picker.getByRole('radio', { name: 'reauth@example.test', exact: true })).toHaveAccessibleDescription(/Cần cấp quyền lại trước khi nhận file mới/u);
+    await assertContrast(page, ['.create-panel .google-account-radio-group > legend', '.create-panel .google-account-radio-text strong', '.create-panel .google-account-radio-text > span', '.share-account-warning p', '.share-account-warning a'], label);
+    await responsiveGoogle(page);
+  }
+  await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+  const radio = page.getByRole('radio', { name: 'env@example.test', exact: true });
+  await radio.focus(); await page.keyboard.press('Space');
+  await expect(radio).toBeFocused(); await expect(radio).toBeChecked();
+  await expect(page.locator('.google-account-radio-card').first()).toHaveCSS('outline-style', 'solid');
+  await expect(page.locator('.google-account-radio-card').first()).toHaveCSS('transition-duration', '0s');
+  await page.getByRole('link', { name: 'Tài khoản Google', exact: true }).click();
+  await expect(page.locator('.google-account-quota progress').first()).toHaveCSS('border-top-style', 'solid');
+  await responsiveGoogle(page);
+});
+
+test('Google JSON setup dark-island contrast, keyboard modes and clipboard rejection across themes', async ({ page, app }) => {
+  await page.route('**/api/admin/google/client', route => route.fulfill({ json: {
+    configured: false, source: null, clientIdHint: null, redirectUri: `${app.origin}/api/admin/google/callback`,
+  } }));
+  await page.route('**/api/admin/google/accounts', route => route.fulfill({ json: { accounts: [] } }));
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('Synthetic clipboard rejection')) } }));
+  await login(page, app);
+  await page.getByRole('link', { name: 'Tài khoản Google', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Lưu ứng dụng Web', exact: true })).toBeVisible();
+  const consoleLink = page.getByRole('link', { name: /Mở Google Cloud Console.*mở tab mới/u });
+  await expect(consoleLink).toHaveAttribute('target', '_blank');
+  await expect(consoleLink).toHaveAttribute('rel', 'noreferrer');
+  await page.getByRole('button', { name: 'Sao chép URI', exact: true }).click();
+  await expect(page.getByLabel('URI chuyển hướng')).toBeFocused();
+  expect(await page.getByLabel('URI chuyển hướng').evaluate((node: HTMLInputElement) => node.selectionEnd! - node.selectionStart!)).toBe(`${app.origin}/api/admin/google/callback`.length);
+  for (const appearance of appearances) {
+    await page.emulateMedia({ colorScheme: appearance.colorScheme });
+    await page.getByRole('button', { name: appearance.theme, exact: true }).click();
+    await page.getByRole('radio', { name: 'Tệp JSON', exact: true }).check();
+    await assertContrast(page, ['.gs-guide h4', '.gs-steps p', '.gs-client-form h3', '.gs-client-form .muted', '.gs-client-form legend', '.gs-input-mode label', '.gs-file-drop strong', '.gs-file-drop > span', '.gs-client-form .gs-dark-note', '.gs-client-form button'], `${appearance.theme}/${appearance.colorScheme}`);
+    await responsiveGoogle(page);
+    await page.getByRole('radio', { name: 'Tệp JSON', exact: true }).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('radio', { name: 'Mã & bí mật', exact: true })).toBeChecked();
+    await expect(page.getByLabel('Bí mật ứng dụng (Client Secret)')).toHaveAttribute('type', 'password');
+    await expect(page.getByLabel('Mật khẩu quản trị hiện tại')).toHaveAttribute('autocomplete', 'current-password');
+    await responsiveGoogle(page);
+  }
 });
 
 const mediaPattern = 'https://www.googleapis.com/upload/drive/v3/files?upload_id=*';

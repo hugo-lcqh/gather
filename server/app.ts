@@ -84,7 +84,7 @@ export function createApp(options: AppOptions) {
     driveStatus: options.driveStatus, appOrigin: options.appOrigin }));
   app.use('/api', (_req, res) => securityError(res, 404, 'NOT_FOUND'));
   app.use(express.static(staticDir, { index: false, dotfiles: 'deny', redirect: false }));
-  app.get(/^\/(?:admin(?:\/activity)?\/?|s\/[a-zA-Z0-9_-]{1,128}\/?|)$/u, (_req, res, next) => {
+  app.get(/^\/(?:admin(?:\/(?:activity|google))?\/?|s\/[a-zA-Z0-9_-]{1,128}\/?|)$/u, (_req, res, next) => {
     res.sendFile(resolve(staticDir, 'index.html'), (error) => { if (error) next(error); });
   });
   app.use((_req, res) => securityError(res, 404, 'NOT_FOUND'));

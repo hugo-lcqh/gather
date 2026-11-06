@@ -21,7 +21,7 @@ function fixture(shares: AdminShareDto[] = []) {
   return { api, create };
 }
 async function flush() { await act(async () => { await Promise.resolve(); }); }
-const auto = () => screen.getByRole('radio', { name: 'Tự tạo thư mục con trong Team Uploads' });
+const auto = () => screen.getByRole('radio', { name: 'Tạo thư mục mới' });
 const manual = () => screen.getByRole('radio', { name: 'Nhập Folder ID / URL thủ công' });
 const title = () => screen.getByLabelText('Tên link');
 const pin = () => screen.getByLabelText(/Mã PIN/);
@@ -32,7 +32,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('share destination and recovery', () => {
   it('defaults to accessible auto mode, normalizes Unicode and omits hidden folder values', async () => {
     const { api, create } = fixture(); render(<AdminDashboard api={api} />); await flush();
-    expect(screen.getByRole('group', { name: 'Nơi lưu trên Google Drive' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Thư mục lưu' })).toBeInTheDocument();
     expect(auto()).toBeChecked();
     expect(screen.queryByLabelText('Google Drive Folder ID / URL')).not.toBeInTheDocument();
     fireEvent.click(manual());
@@ -74,6 +74,36 @@ describe('share destination and recovery', () => {
     expect(within(screen.getByLabelText('Tên link').closest('form')!).getByRole('alert')).toHaveTextContent('Tên thư mục'); expect(create).not.toHaveBeenCalled();
   });
 
+  it.each(['', '   ', 'a'.repeat(201), 'Event\u0001child'])('rejects empty, oversized or control-character auto titles (%j) without a request', async (value) => {
+    const { api, create } = fixture(); render(<AdminDashboard api={api} />); await flush();
+    fireEvent.change(title(), { target: { value } });
+    // Exercise the submit guard too, even if a caller bypasses native required/maxLength constraints.
+    fireEvent.submit(title().closest('form')!); await flush();
+    expect(within(title().closest('form')!).getByRole('alert')).not.toBeEmptyDOMElement();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '0', '-1', '10.01', '100000000000000000000'])('rejects invalid file-size limits %j locally', async (value) => {
+    const { api, create } = fixture(); render(<AdminDashboard api={api} />); await flush();
+    const limit = screen.getByLabelText('Hạn mức mỗi file (GB)');
+    expect(limit).toHaveAttribute('type', 'number'); expect(limit).toHaveAttribute('min', '0.01');
+    expect(limit).toHaveAttribute('max', '10'); expect(limit).toHaveAttribute('step', '0.01');
+    fireEvent.change(title(), { target: { value: 'Event' } });
+    fireEvent.change(limit, { target: { value } }); fireEvent.submit(title().closest('form')!); await flush();
+    expect(within(title().closest('form')!).getByRole('alert')).toHaveTextContent('tối đa 10 GB');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(['0.01', '10'])('keeps valid numeric boundaries %s and PIN constraints in the payload', async (value) => {
+    const { api, create } = fixture(); render(<AdminDashboard api={api} />); await flush();
+    expect(pin()).toHaveAttribute('type', 'password'); expect(pin()).toHaveAttribute('minlength', '4'); expect(pin()).toHaveAttribute('maxlength', '256');
+    fireEvent.change(title(), { target: { value: 'Event' } });
+    fireEvent.change(screen.getByLabelText('Hạn mức mỗi file (GB)'), { target: { value } });
+    // jsdom does not implement minlength validity; assert the native contract above and payload here.
+    fireEvent.change(pin(), { target: { value: '1234' } }); submit(); await flush();
+    expect(create).toHaveBeenCalledExactlyOnceWith({ title: 'Event', folderMode: 'auto', accountId: 'env', maxFileBytes: Math.floor(Number(value) * 1024 ** 3), passcode: '1234' }, expect.any(String));
+  });
+
   it('locks every payload control while busy and prevents overlapping submissions', async () => {
     const { api, create } = fixture(); let resolve!: (value: AdminShareDto) => void;
     create.mockImplementationOnce(() => new Promise((yes) => { resolve = yes; }));
@@ -81,7 +111,7 @@ describe('share destination and recovery', () => {
     fireEvent.click(manual()); fireEvent.change(title(), { target: { value: 'Manual' } });
     fireEvent.change(screen.getByLabelText('Google Drive Folder ID / URL'), { target: { value: 'folder_123' } });
     submit();
-    for (const control of [title(), pin(), auto(), manual(), screen.getByLabelText('Google Drive Folder ID / URL'), screen.getByLabelText('Hạn mức mỗi file (GB)')]) expect(control).toBeDisabled();
+    for (const control of [title(), pin(), auto(), manual(), screen.getByRole('radio', { name: 'env@example.com' }), screen.getByLabelText('Google Drive Folder ID / URL'), screen.getByLabelText('Hạn mức mỗi file (GB)')]) expect(control).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Đang tạo link…' })).toBeDisabled();
     expect(screen.getAllByRole('status').some((status) => status.textContent === 'Đang tạo link…')).toBe(true);
     fireEvent.submit(title().closest('form')!); expect(create).toHaveBeenCalledOnce();

@@ -1,0 +1,120 @@
+/* Google settings own their layout; shared identity, quota and modal primitives live in google-account-ui.css. */
+.google-accounts.google-settings { display: grid; gap: 28px; min-width: 0; margin: 0; }
+.google-settings > [role='alert']:empty, .google-settings > [role='status']:empty { display: none; }
+.google-settings h3, .google-settings h4 { margin: 0; }
+.google-settings h3 { font-size: 28px; font-weight: 800; letter-spacing: -.03em; line-height: 1.15; }
+.google-settings h4 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; line-height: 1.3; overflow-wrap: anywhere; }
+.google-settings .eyebrow { margin: 0 0 10px; }
+.gs-intro { display: grid; gap: 12px; }
+.gs-intro > .eyebrow { margin: 0; }
+.gs-intro > .muted { max-width: 760px; font-size: 17px; }
+.gs-row, .gs-section-title { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
+.gs-row { justify-content: space-between; }
+.gs-section-title { flex: 1 1 220px; align-items: baseline; }
+.gs-meta { color: var(--muted); font: .8125rem/1.6 var(--mono); overflow-wrap: anywhere; }
+.gs-card { min-width: 0; padding: 28px; border: 1.5px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.gs-card.dark { --input: var(--surface-soft); }
+.gs-setup-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+.gs-accounts-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+.gs-accounts-layout.gs-accounts-only { grid-template-columns: minmax(0, 1fr); }
+.gs-account-section { min-width: 0; display: grid; gap: 20px; }
+.gs-account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; min-width: 0; padding: 0; margin: 0; list-style: none; }
+.gs-account-card { padding: 24px; }
+.gs-account-card article { height: 100%; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.gs-account-identity { display: flex; gap: 14px; align-items: start; min-width: 0; }
+.gs-account-identity > div { min-width: 0; }
+.google-settings .gs-account-identity h4 { font: 600 .9375rem/1.5 var(--mono); letter-spacing: -.02em; }
+.gs-account-identity p { margin-top: 4px; font-size: .875rem; overflow-wrap: anywhere; }
+.gs-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.gs-badges .chip { max-width: 100%; overflow-wrap: anywhere; }
+.gs-account-card .google-account-quota p { margin-top: 0; }
+.gs-account-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--muted); font-size: .8125rem; }
+.gs-account-meta > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.gs-account-meta svg { width: 16px; height: 16px; }
+.gs-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; min-width: 0; }
+.gs-actions button { min-height: 44px; font-size: .875rem; padding: 9px 16px; }
+.gs-card-actions { margin-top: auto; padding-top: 4px; }
+.gs-card-actions > .gs-help { flex: 1 1 160px; }
+.google-settings .gs-icon { width: 44px; height: 44px; min-height: 44px; padding: 0; flex: 0 0 44px; }
+.google-settings .gs-delete { color: var(--danger); border-color: transparent; }
+.gs-help { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.gs-warning, .gs-error { padding: 14px 16px; border-radius: var(--radius-small); font-size: .875rem; overflow-wrap: anywhere; }
+.gs-warning { color: var(--warning); background: var(--warning-soft); }
+.gs-error { color: var(--danger); background: var(--danger-soft); }
+.gs-warning .chip { margin-right: 4px; }
+.gs-empty { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between; }
+.gs-empty > div { flex: 1 1 320px; }
+.gs-empty p { margin-top: 10px; }
+.gs-add-item { min-width: 0; }
+.google-settings .gs-add-card { width: 100%; height: 100%; min-height: 240px; display: flex; flex-direction: column; gap: 14px; justify-content: center; padding: 28px; border-style: dashed; border-radius: var(--radius); background: transparent; text-align: center; }
+.gs-add-card > svg { width: 44px; height: 44px; padding: 10px; border: 1px solid var(--line); border-radius: 50%; }
+.gs-add-card > span { font-size: .875rem; color: var(--muted); font-weight: 400; }
+.gs-oauth { display: grid; gap: 20px; }
+.gs-oauth > .eyebrow, .gs-client-form > .eyebrow { color: var(--accent); margin: 0; }
+.gs-oauth dl { display: grid; gap: 14px; margin: 0; font-size: .875rem; }
+.gs-oauth dl > div { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 1.5fr); gap: 12px; }
+.gs-oauth dt { color: var(--muted); }
+.gs-oauth dd { margin: 0; overflow-wrap: anywhere; }
+.gs-dark-note { display: flex; align-items: start; gap: 8px; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.gs-dark-note svg { width: 16px; height: 16px; margin-top: 3px; }
+.gs-redirect { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; min-width: 0; }
+.gs-redirect label { flex: 1 1 180px; }
+.gs-redirect input { font: .8125rem/1.6 var(--mono); }
+.gs-redirect button { min-height: 44px; padding: 10px 14px; font-size: .8125rem; }
+.gs-guide { min-width: 0; }
+.gs-steps { counter-reset: google-step; display: grid; list-style: none; margin: 24px 0 0; padding: 0; }
+.gs-steps > li { counter-increment: google-step; display: flex; align-items: start; gap: 18px; padding: 24px 0; border-top: 1px solid var(--divider); min-width: 0; }
+.gs-steps > li:first-child { padding-top: 0; border-top: 0; }
+.gs-steps > li:last-child { padding-bottom: 0; }
+.gs-steps > li::before { content: counter(google-step); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 40px; height: 40px; border: 1.5px solid var(--line); border-radius: 50%; font: .9375rem var(--mono); }
+.gs-steps > li > div { display: grid; gap: 12px; min-width: 0; }
+.gs-steps p { color: var(--muted); font-size: .9375rem; }
+.gs-steps a { justify-self: start; font-size: .875rem; }
+.gs-steps code, .gs-oauth code { font-family: var(--mono); overflow-wrap: anywhere; }
+.gs-client-form { display: grid; gap: 12px; }
+.gs-client-form .stack { margin-top: 8px; gap: 18px; }
+.gs-input-mode { min-width: 0; margin: 0; padding: 0; border: 0; }
+.gs-input-mode legend { margin-bottom: 8px; padding: 0; font-size: .9375rem; font-weight: 600; }
+.gs-input-mode > div { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1.5px solid var(--field-line); border-radius: var(--radius); }
+.gs-input-mode label { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 120px; min-height: 44px; padding: 8px 12px; border-radius: 999px; font-size: .875rem; cursor: pointer; }
+.gs-input-mode label[data-selected='true'] { background: var(--accent); color: var(--on-accent); }
+.gs-input-mode input[type='radio'] { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; flex: 0 0 18px; accent-color: var(--on-accent); }
+.gs-input-mode label:focus-within { outline: 3px solid var(--focus); outline-offset: 3px; }
+.gs-input-mode:disabled label { cursor: not-allowed; }
+.google-settings textarea { display: block; width: 100%; min-width: 0; margin-top: 8px; padding: 12px 16px; border: 1.5px solid var(--field-line); border-radius: var(--radius-small); color: var(--ink); background: var(--input); font: .875rem/1.6 var(--mono); resize: vertical; }
+.gs-file-drop { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 16px; border: 1.5px dashed var(--field-line); border-radius: var(--radius-small); text-align: center; cursor: pointer; }
+.gs-file-drop > span { color: var(--muted); font-size: .8125rem; font-weight: 400; }
+.gs-file-drop > input { margin: 4px 0 0; padding: 8px; min-height: 44px; font-size: .8125rem; max-width: 100%; }
+.gs-file-drop:focus-within { outline: 3px solid var(--focus); outline-offset: 4px; }
+.gs-consequences { margin: 0; padding-left: 22px; display: grid; gap: 12px; }
+.gs-sr { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.google-settings :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+@media (max-width: 1100px) {
+  .gs-accounts-layout { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .gs-accounts-layout:not(.gs-accounts-only) .gs-account-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 960px) {
+  .gs-setup-layout, .gs-accounts-layout { grid-template-columns: minmax(0, 1fr); }
+  .gs-accounts-layout:not(.gs-accounts-only) .gs-account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .google-settings { gap: 24px; }
+  .gs-card { padding: 20px; }
+  .gs-account-grid, .gs-accounts-layout:not(.gs-accounts-only) .gs-account-grid { grid-template-columns: minmax(0, 1fr); }
+  .gs-steps > li { gap: 12px; }
+  .gs-steps > li::before { flex-basis: 32px; height: 32px; }
+  .gs-redirect { align-items: stretch; }
+  .gs-redirect label { flex-basis: 100%; }
+  .gs-redirect button, .gs-empty > button { width: 100%; }
+  .gs-account-section > .gs-row > .gs-actions { width: 100%; }
+  .gs-account-section > .gs-row > .gs-actions > button { flex: 1 1 150px; }
+  .gs-oauth dl > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+@media (forced-colors: active) {
+  .gs-card, .gs-file-drop, .gs-warning, .gs-error, .gs-badges .chip { border: 1px solid CanvasText; }
+  .gs-input-mode label[data-selected='true'] { outline: 2px solid Highlight; }
+  .gs-add-card, .gs-input-mode > div { border-color: CanvasText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .google-settings button, .google-settings .button { transition: none; }
+}

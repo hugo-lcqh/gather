@@ -49,7 +49,7 @@ async function login() {
 
 describe('same-origin composition', () => {
   it('serves entrypoint and static assets with restrictive security headers', async () => {
-    for (const route of ['/', '/admin', '/admin/', '/admin/activity', '/admin/activity/', '/s/share-slug', '/s/share-slug/']) {
+    for (const route of ['/', '/admin', '/admin/', '/admin/activity', '/admin/activity/', '/admin/google', '/admin/google/', '/s/share-slug', '/s/share-slug/']) {
       const response = await request(app).get(route).expect(200);
       expect(response.text).toContain('SPA fixture');
       expect(response.headers['content-security-policy']).toContain("connect-src 'self' https://www.googleapis.com");
