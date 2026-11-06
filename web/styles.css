@@ -63,14 +63,19 @@ small { font-size: .8125rem; font-weight: 400; line-height: 1.55; }
 .brand-mark { display: inline-block; flex: none; width: 13px; height: 13px; border: 2px solid #111412; border-radius: 50%; background: var(--accent); }
 .wordmark { line-height: 1; }
 .wordmark-note { font-family: var(--mono); font-size: 12px; font-weight: 400; letter-spacing: .12em; color: var(--muted); margin-left: 6px; }
-.header-brand, .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; min-width: 0; }
+.header-brand, .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; min-width: 0; max-width: 100%; }
+.header-brand { flex: 1 1 auto; }
+.header-brand > .wordmark { max-width: 100%; }
 .header-actions { gap: 14px; }
+.header-actions > div { min-width: 0; max-width: 100%; }
 .header-actions > div:empty { display: none; }
 .seg, .tabs { display: inline-flex; max-width: 100%; border: 1.5px solid var(--line); border-radius: 999px; padding: 3px; background: var(--surface); }
 .seg button { min-height: 32px; padding: 6px 14px; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
 .seg button[aria-pressed='true'], .tabs a[aria-current='page'] { background: var(--ink); color: var(--paper); }
-.tabs { gap: 4px; }
-.tabs a { padding: 8px 18px; border-radius: 999px; color: var(--muted); font-size: 14px; font-weight: 600; text-decoration: none; }
+.theme-control button { min-height: 44px; }
+.tabs { flex-wrap: wrap; gap: 4px; }
+.tabs a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; max-width: 100%; padding: 8px 18px; border-radius: 999px; color: var(--muted); font-size: 14px; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.tabs a:hover:not([aria-current='page']) { color: var(--ink); background: var(--surface-soft); }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; background: var(--surface-soft); color: var(--ink); font-size: 13px; font-weight: 600; }
 .chip.ok { background: var(--success-soft); color: var(--success); }
 .chip.bad { background: var(--danger-soft); color: var(--danger); }
@@ -143,6 +148,12 @@ label small { display: block; margin-top: 8px; }
 .fine-print svg { width: 16px; height: 16px; margin-top: 3px; }
 .empty-state { padding: 24px 0; color: var(--muted); font-size: .9375rem; border-top: 1px solid var(--divider); }
 .notice { background: var(--danger-soft); color: var(--danger); padding: 14px 16px; border-radius: var(--radius-small); font-size: .875rem; margin-top: 16px; overflow-wrap: anywhere; }
+.google-callback-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px; margin-block: 16px 24px; border: 1px solid currentColor; border-radius: var(--radius-small); font-size: .875rem; }
+.google-callback-banner--success { color: var(--success); background: var(--success-soft); }
+.google-callback-banner--error { color: var(--danger); background: var(--danger-soft); }
+.google-callback-banner > p { flex: 1 1 32ch; min-width: 0; overflow-wrap: anywhere; }
+.google-callback-banner > button { min-height: 44px; border-color: currentColor; color: inherit; background: transparent; }
+.google-callback-banner > button:hover { background: var(--surface); }
 .selection-message, .feedback { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
 .selection-message:not(:empty), .feedback:not(:empty) { margin-block: 16px; }
 .feedback:not(:empty) { color: var(--success); background: var(--success-soft); border-radius: var(--radius-small); padding: 14px 16px; }
@@ -209,6 +220,10 @@ label small { display: block; margin-top: 8px; }
 }
 @media (max-width: 600px) {
   .site-header { padding: 20px; }
+  .header-brand { flex-basis: 100%; gap: 16px; }
+  .header-brand > .tabs { width: 100%; border-radius: var(--radius-small); }
+  .tabs a { flex: 1 1 auto; padding-inline: 12px; }
+  .header-actions { width: 100%; justify-content: space-between; }
   .member-layout, .admin-layout, .welcome { padding-inline: 20px; }
   .member-layout, .admin-layout { margin-top: 24px; margin-bottom: 48px; }
   .welcome { margin-block: 32px 64px; }

@@ -108,7 +108,6 @@ describe('setup security: bounded admission reservations', () => {
 
   it.each([
     new GoogleDriveError('DRIVE_UNAVAILABLE', false, 403),
-    new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE'),
     new GoogleDriveError('UPLOAD_MISMATCH'),
   ])('terminates permanent errors without deleting Drive files: $code', async (error) => {
     const upload = await initiate();
@@ -116,6 +115,23 @@ describe('setup security: bounded admission reservations', () => {
     drive.verifyFile = vi.fn().mockRejectedValue(error);
     expect((await run()).failed).toBe(1);
     expectReleased(upload.id, 'failed');
+  });
+
+  it('defers DRIVE_AUTH_UNAVAILABLE until the deadline without deleting Drive files', async () => {
+    const upload = await initiate();
+    const deleteFile = vi.fn();
+    Object.assign(drive, { deleteFile });
+    drive.verifyFile = vi.fn().mockRejectedValue(new GoogleDriveError('DRIVE_AUTH_UNAVAILABLE'));
+    advance(24 * 60 * 60_000 - 1);
+    expect(await run()).toMatchObject({ deferred: 1, failed: 0, expired: 0 });
+    expect(db.getUpload(upload.id)).toMatchObject({ status: 'ready', reserved_bytes: 100 });
+    expect(db.reservedBytes()).toBe(100);
+    expect(() => allocate()).toThrow('CAPACITY_EXCEEDED');
+    advance(2);
+    expect(await run()).toMatchObject({ expired: 1, failed: 0 });
+    expectReleased(upload.id, 'expired');
+    expect(drive.verifyFile).toHaveBeenCalledTimes(2);
+    expect(deleteFile).not.toHaveBeenCalled();
   });
 
   it('bounds unknown failures too, while preserving recoverable completed files', async () => {

@@ -43,6 +43,23 @@ describe('share creation client', () => {
     expect(fetcher.mock.calls[1]).toEqual(fetcher.mock.calls[0]);
   });
 
+  it.each(['env', 'ad547bd4-3c34-4f94-9bfe-44cb6b9e9a6e', undefined])('preserves the selected account %s in a frozen same-key retry snapshot', async (accountId) => {
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('network lost'))
+      .mockResolvedValueOnce(Response.json(share, { status: 201 }));
+    const api = new ApiClient(fetcher);
+    const draft: CreateShareRequest = { ...input, ...(accountId === undefined ? {} : { accountId }) };
+    const snapshot = Object.freeze({ key, payload: Object.freeze({ ...draft }) });
+    await expect(api.createShare(snapshot.payload, snapshot.key)).rejects.toMatchObject({ code: 'DRIVE_UNAVAILABLE' });
+    // A later form selection must not change the request being explicitly retried.
+    draft.accountId = 'd14324f8-4344-44fa-9e48-6605db2d69de';
+    await api.createShare(snapshot.payload, snapshot.key);
+    expect(fetcher.mock.calls[1]).toEqual(fetcher.mock.calls[0]);
+    const body = JSON.parse(String(fetcher.mock.calls[1][1]?.body));
+    if (accountId === undefined) expect(body).not.toHaveProperty('accountId');
+    else expect(body).toHaveProperty('accountId', accountId);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['2', 3000, 3000],
     ['5', 2000, 5000],

@@ -1,4 +1,5 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { SecretCipher } from './secret-cipher.js';
 import type { ShareRecord, UploadPatch, UploadRecord } from './db.js';
 import { UploaderDatabase } from './db.js';
 import { validateUploadUrl } from './google.js';
@@ -8,7 +9,9 @@ export function shareDto(share: ShareRecord): ShareDto {
   return { id: share.id, slug: share.slug, title: share.title, maxFileBytes: share.max_file_bytes,
     expiresAt: share.expires_at, createdAt: share.created_at, active: share.active, requiresPasscode: share.passcode_hash !== null };
 }
-export function adminShareDto(share: ShareRecord): AdminShareDto { return { ...shareDto(share), folderId: share.folder_id }; }
+export function adminShareDto(share: ShareRecord, accountEmail: string | null = null): AdminShareDto {
+  return { ...shareDto(share), folderId: share.folder_id, accountId: share.account_id ?? 'env', accountEmail };
+}
 export function uploadDto(upload: UploadRecord): UploadDto {
   return { id: upload.id, name: upload.file_name, mimeType: upload.mime_type, sizeBytes: upload.file_size,
     state: upload.status, googleOffset: upload.google_offset, createdAt: upload.created_at,
@@ -20,34 +23,22 @@ export function adminUploadDto(upload: UploadRecord): AdminUploadDto {
 
 /** Capability encryption is bound to the logical upload, share and member; never to client input. */
 export class SessionCipher {
-  private readonly keys: Map<number, Buffer>;
+  private readonly secrets: SecretCipher;
   constructor(keys: ReadonlyMap<number, Buffer>, readonly activeVersion: number) {
-    this.keys = new Map([...keys].map(([version, key]) => {
-      if (!Number.isSafeInteger(version) || version <= 0 || !Buffer.isBuffer(key) || key.length !== 32) throw new TypeError('Invalid capability encryption key');
-      return [version, Buffer.from(key)];
-    }));
-    if (!this.keys.has(activeVersion)) throw new TypeError('Missing active capability encryption key');
+    this.secrets = new SecretCipher(keys, activeVersion);
   }
-  private aad(upload: UploadRecord): Buffer { return Buffer.from(JSON.stringify([upload.id, upload.member_id, upload.share_id])); }
+  // Preserve the exact legacy tuple (including nulls and order) for capabilities already issued.
+  private aad(upload: UploadRecord): readonly (string | null)[] { return [upload.id, upload.member_id, upload.share_id]; }
   encrypt(upload: UploadRecord, url: string): UploadPatch {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.keys.get(this.activeVersion)!, iv);
-    cipher.setAAD(this.aad(upload));
-    const ciphertext = Buffer.concat([cipher.update(validateUploadUrl(url), 'utf8'), cipher.final()]);
-    return { session_ciphertext: ciphertext.toString('base64'), session_iv: iv.toString('base64'),
-      session_tag: cipher.getAuthTag().toString('base64'), key_version: this.activeVersion };
+    const secret = this.secrets.encrypt(validateUploadUrl(url), this.aad(upload));
+    return { session_ciphertext: secret.ciphertext, session_iv: secret.iv,
+      session_tag: secret.tag, key_version: secret.keyVersion };
   }
   decrypt(upload: UploadRecord): string {
     try {
-      const key = this.keys.get(upload.key_version!);
-      if (!key || !upload.session_ciphertext || !upload.session_iv || !upload.session_tag) throw new Error();
-      const iv = Buffer.from(upload.session_iv, 'base64');
-      const tag = Buffer.from(upload.session_tag, 'base64');
-      if (iv.length !== 12 || tag.length !== 16) throw new Error();
-      const decipher = createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAAD(this.aad(upload));
-      decipher.setAuthTag(tag);
-      return validateUploadUrl(Buffer.concat([decipher.update(Buffer.from(upload.session_ciphertext, 'base64')), decipher.final()]).toString('utf8'));
+      if (!upload.session_ciphertext || !upload.session_iv || !upload.session_tag || upload.key_version === null) throw new Error();
+      return validateUploadUrl(this.secrets.decrypt({ ciphertext: upload.session_ciphertext,
+        iv: upload.session_iv, tag: upload.session_tag, keyVersion: upload.key_version }, this.aad(upload)));
     } catch { throw new Error('Capability unavailable'); }
   }
 }

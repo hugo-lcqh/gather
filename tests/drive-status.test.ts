@@ -233,6 +233,120 @@ describe('scoped Drive status cache', () => {
     expect(checkFolderAccess).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates account/folder/revision, shares quota for 120s, and invalidates readiness on fresh DB changes', async () => {
+    const shares = new Map<string, { folder_id: string; account_id: string }>();
+    const a = randomUUID(), b = randomUUID(), first = randomUUID(), second = randomUUID();
+    shares.set(first, { folder_id: 'same-folder', account_id: a });
+    shares.set(second, { folder_id: 'same-folder', account_id: b });
+    let accounts = [a, b].map(id => ({ id, rootFolderId: 'root', revision: '1', usable: true }));
+    const probes = new Map([a, b].map(id => [String(id), { checkFolderAccess: vi.fn(async () => undefined),
+      getAboutUser: vi.fn(async () => ({ storageQuota: { limit: '90071992547409930', usage: id === a ? '1' : '2' } })) }]));
+    const cache = new DriveStatusCache({ registry: { forAccount: id => probes.get(id!)! }, accounts: () => accounts,
+      shares: { getShare: id => shares.get(id) }, defaultAccountId: () => a, clock: () => now });
+    expect(cache.isReady()).toBe(false);
+    await cache.refresh([first, second]);
+    expect(cache.isReady()).toBe(true);
+    expect(probes.get(a)!.checkFolderAccess).toHaveBeenCalledWith('same-folder');
+    expect(probes.get(b)!.checkFolderAccess).toHaveBeenCalledWith('same-folder');
+    expect(probes.get(a)!.getAboutUser).toHaveBeenCalledTimes(1);
+    expect(cache.getQuota(a)).toEqual({ limit: '90071992547409930', usage: '1' });
+    now += DRIVE_STATUS_REFRESH_MS;
+    await cache.refresh();
+    expect(probes.get(a)!.getAboutUser).toHaveBeenCalledTimes(1);
+    now += DRIVE_STATUS_REFRESH_MS;
+    expect(cache.getQuota(a)).toBeNull();
+    await cache.refresh();
+    expect(probes.get(a)!.getAboutUser).toHaveBeenCalledTimes(2);
+    accounts = accounts.map(account => ({ ...account, revision: '2' }));
+    expect(cache.isReady()).toBe(false);
+    expect(cache.getQuota(a)).toBeNull();
+    expect(cache.getStatus({ shareId: first }).state).toBe('unknown');
+    await cache.refresh();
+    expect(cache.isReady()).toBe(true);
+    now += DRIVE_STATUS_FRESH_MS + 1;
+    expect(cache.isReady()).toBe(false);
+    await cache.refresh();
+    expect(cache.isReady()).toBe(true);
+    accounts = accounts.map(account => ({ ...account, usable: false }));
+    expect(cache.isReady()).toBe(false);
+    expect(cache.getStatus({ shareId: first }).state).toBe('auth_error');
+    accounts = [];
+    expect(cache.isReady()).toBe(true);
+    await cache.close();
+    expect(cache.isReady()).toBe(false);
+  });
+
+  it('forces one account health/quota before TTL, dedupes pending checks, and preserves refresh throttling', async () => {
+    const a = randomUUID(), b = randomUUID();
+    const accounts = [a, b].map(id => ({ id, rootFolderId: 'root', revision: '1', usable: true }));
+    const probes = new Map([a, b].map(id => [String(id), {
+      checkFolderAccess: vi.fn(async () => undefined),
+      getAboutUser: vi.fn(async () => ({ storageQuota: { limit: null, usage: '1' } })),
+    }]));
+    const cache = new DriveStatusCache({ registry: { forAccount: id => probes.get(id!)! }, accounts: () => accounts,
+      shares: { getShare: () => undefined }, clock: () => now });
+    await cache.refresh();
+    const gate = deferred();
+    probes.get(a)!.getAboutUser.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { storageQuota: { limit: null, usage: '9007199254740993' } };
+    });
+    const first = cache.refreshAccount(a);
+    const second = cache.refreshAccount(a);
+    await Promise.resolve();
+    expect(probes.get(a)!.getAboutUser).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(cache.getQuota(a)).toEqual({ limit: null, usage: '9007199254740993' });
+    expect(probes.get(a)!.checkFolderAccess).toHaveBeenCalledTimes(2);
+    expect(probes.get(b)!.checkFolderAccess).toHaveBeenCalledTimes(1);
+    expect(probes.get(b)!.getAboutUser).toHaveBeenCalledTimes(1);
+    await cache.refresh();
+    expect(probes.get(a)!.checkFolderAccess).toHaveBeenCalledTimes(2);
+    expect(probes.get(b)!.checkFolderAccess).toHaveBeenCalledTimes(1);
+    await expect(cache.refreshAccount('missing')).rejects.toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE' });
+    accounts[0].usable = false;
+    await expect(cache.refreshAccount(a)).rejects.toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE' });
+    expect(cache.getQuota(a)).toBeNull();
+    await cache.close();
+    await expect(cache.refreshAccount(b)).rejects.toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE' });
+  });
+
+  it('updates cached health and clears quota when an explicit quota check fails', async () => {
+    const getAboutUser = vi.fn(async () => ({ storageQuota: { limit: null, usage: '1' } }));
+    const cache = new DriveStatusCache({ drive: { checkFolderAccess: async () => undefined, getAboutUser },
+      defaultFolderId: 'root', shares: { getShare: () => undefined }, clock: () => now });
+    await cache.refresh();
+    expect(cache.isReady()).toBe(true);
+    getAboutUser.mockRejectedValueOnce(new Error('private-token'));
+    await expect(cache.refreshAccount('env')).rejects.toMatchObject({ code: 'DRIVE_UNAVAILABLE' });
+    expect(cache.getQuota('env')).toBeNull();
+    expect(cache.isReady()).toBe(false);
+    expect(cache.getStatus({})).toMatchObject({ state: 'unavailable', errorCode: 'DRIVE_UNAVAILABLE' });
+    await cache.close();
+  });
+
+  it('discards an in-flight old revision for reads/readiness and drains quota on close', async () => {
+    const gate = deferred();
+    let revision = '1';
+    const getAboutUser = vi.fn(async () => { await gate.promise; return { storageQuota: { limit: null, usage: '1' } }; });
+    const cache = new DriveStatusCache({ registry: { forAccount: () => ({ checkFolderAccess: async () => undefined, getAboutUser }) },
+      accounts: () => [{ id: 'env', rootFolderId: 'root', revision, usable: true }], defaultAccountId: () => 'env',
+      shares: { getShare: () => undefined }, clock: () => now });
+    const work = cache.refresh();
+    await Promise.resolve();
+    revision = '2';
+    expect(cache.isReady()).toBe(false);
+    expect(cache.getQuota('env')).toBeNull();
+    const closing = cache.close();
+    gate.resolve();
+    await work;
+    await closing;
+    expect(cache.getStatus({}).state).toBe('unknown');
+    expect(cache.getQuota('env')).toBeNull();
+    expect(getAboutUser).toHaveBeenCalledTimes(1);
+  });
+
   it('validates configurable bounds and starts unknown after restart', async () => {
     for (const max of [0, -1, 0.5, 101, NaN, Infinity]) expect(() => setup(max)).toThrow(TypeError);
     const { cache } = setup();

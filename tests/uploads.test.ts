@@ -1,11 +1,12 @@
 import express from 'express';
 import request from 'supertest';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADMIN_COOKIE, SHARE_COOKIE, AuthService } from '../server/auth.js';
 import { UploaderDatabase } from '../server/db.js';
 import { GoogleDriveError } from '../server/google.js';
 import { SessionCipher } from '../server/upload-store.js';
+import { SecretCipher } from '../server/secret-cipher.js';
 import { UploadService, createUploadsRouter } from '../server/uploads.js';
 import type { UploadDrive } from '../server/uploads.js';
 
@@ -195,6 +196,61 @@ describe('allocation ownership and rate limits', () => {
 });
 
 describe('direct upload lifecycle', () => {
+  it('decrypts the legacy AES-GCM URL format and keeps new capabilities readable by the old format', async () => {
+    const created = await initiate();
+    const saved = db.getUpload(created.body.id)!;
+    const key = Buffer.alloc(32, 7);
+    // Independent legacy algorithm: exact tuple order, null member, no domain prefix.
+    for (const memberId of [null, 'legacy-member']) {
+      const upload = { ...saved, member_id: memberId };
+      const aad = Buffer.from(JSON.stringify([upload.id, upload.member_id, upload.share_id]));
+      const iv = Buffer.alloc(12, 3);
+      const legacy = createCipheriv('aes-256-gcm', key, iv);
+      legacy.setAAD(aad);
+      const ciphertext = Buffer.concat([legacy.update(url, 'utf8'), legacy.final()]);
+      const fixture = { ...upload, session_ciphertext: ciphertext.toString('base64'),
+        session_iv: iv.toString('base64'), session_tag: legacy.getAuthTag().toString('base64'), key_version: 1 };
+      expect(service.cipher.decrypt(fixture)).toBe(url);
+      const patch = service.cipher.encrypt(upload, url);
+      const oldReader = createDecipheriv('aes-256-gcm', key, Buffer.from(patch.session_iv!, 'base64'));
+      oldReader.setAAD(aad);
+      oldReader.setAuthTag(Buffer.from(patch.session_tag!, 'base64'));
+      expect(Buffer.concat([oldReader.update(Buffer.from(patch.session_ciphertext!, 'base64')), oldReader.final()]).toString('utf8')).toBe(url);
+      if (memberId === null) {
+        db.connection.prepare('UPDATE uploads SET session_ciphertext = ?, session_iv = ?, session_tag = ?, key_version = ? WHERE id = ?')
+          .run(fixture.session_ciphertext, fixture.session_iv, fixture.session_tag, fixture.key_version, saved.id);
+        const session = await request(app).post(`/api/uploads/${saved.id}/session`).set('Origin', origin)
+          .set('Cookie', shareCookie).set('X-CSRF-Token', csrf).send({});
+        expect(session.status).toBe(200);
+        expect(session.body.uploadUrl).toBe(url);
+      }
+    }
+  });
+  it('fails safely for changed legacy context, keys, versions and non-upload plaintext', async () => {
+    const created = await initiate();
+    const saved = db.getUpload(created.body.id)!;
+    for (const patch of [{ id: 'other' }, { member_id: 'other' }, { share_id: 'other' },
+      { key_version: 99 }, { key_version: null }, { session_tag: 'invalid' }]) {
+      expect(() => service.cipher.decrypt({ ...saved, ...patch })).toThrow(/^Capability unavailable$/u);
+    }
+    const wrongKey = new SessionCipher(new Map([[1, Buffer.alloc(32, 8)]]), 1);
+    expect(() => wrongKey.decrypt(saved)).toThrow(/^Capability unavailable$/u);
+    const secrets = new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1);
+    const invalidUrl = secrets.encrypt('private-not-an-upload-url', [saved.id, saved.member_id, saved.share_id]);
+    expect(() => service.cipher.decrypt({ ...saved, session_ciphertext: invalidUrl.ciphertext,
+      session_iv: invalidUrl.iv, session_tag: invalidUrl.tag, key_version: invalidUrl.keyVersion })).toThrow(/^Capability unavailable$/u);
+    for (const domain of ['google-account', 'google-oauth-client', 'google-oauth-state']) {
+      const secret = secrets.encrypt(url, [domain, saved.id]);
+      expect(() => service.cipher.decrypt({ ...saved, session_ciphertext: secret.ciphertext,
+        session_iv: secret.iv, session_tag: secret.tag, key_version: secret.keyVersion })).toThrow(/^Capability unavailable$/u);
+    }
+    db.connection.prepare('UPDATE uploads SET key_version = 99 WHERE id = ?').run(saved.id);
+    const failed = await request(app).post(`/api/uploads/${saved.id}/session`).set('Origin', origin)
+      .set('Cookie', shareCookie).set('X-CSRF-Token', csrf).send({});
+    expect(failed.status).toBe(503);
+    expect(JSON.stringify(failed.body)).not.toContain(url);
+    expect(JSON.stringify(failed.body)).not.toContain(saved.session_ciphertext);
+  });
   it('allocates once, persists ID before initiation and encrypts capability bound to upload', async () => {
     drive.createResumableUploadSession = vi.fn(async (metadata) => {
       expect(db.getUpload(metadata.uploadId)?.drive_file_id).toBe(metadata.fileId);

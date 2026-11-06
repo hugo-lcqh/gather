@@ -1,22 +1,82 @@
-/* Share creation uses the existing panel tokens without changing analytics. */
-.share-destination { min-width: 0; margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 8px; }
-.share-destination legend { width: 100%; max-width: 100%; padding: 0; margin-bottom: 8px; font-weight: 600; font-size: 15px; float: left; }
-.share-destination .share-destination-option { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 1 1 200px; min-height: 44px; padding: 8px 16px; border: 1.5px solid currentColor; border-radius: 999px; font-size: 14px; font-weight: 600; text-align: center; cursor: pointer; }
-.create-panel .share-destination-option input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
-.share-destination-option span { min-width: 0; overflow-wrap: anywhere; }
-.share-destination-option:has(input:checked) { background: var(--lime, #C9EE4B); border-color: var(--lime, #C9EE4B); color: #111412; }
-.share-destination-option:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
-.share-destination-help, .share-destination > .muted, .share-destination > label:not(.share-destination-option) { flex: 1 1 100%; margin-block: 4px 0; }
-.share-destination-help small { display: block; margin-top: 6px; font-size: 13px; opacity: .8; }
-.share-folder-preview { margin-bottom: 8px; font-family: var(--mono); font-size: .875rem; overflow-wrap: anywhere; }
+/* Link destinations and creation use existing theme tokens, not inferred folder metadata. */
+.share-account-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 28px; padding: 16px; border: 1px solid var(--warning); border-radius: var(--radius-small); color: var(--warning); background: var(--warning-soft); }
+.share-account-warning p { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+.share-account-warning .button { color: inherit; background: transparent; border-color: currentColor; }
+.share-account-destination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; color: var(--muted); font-size: .875rem; }
+.share-account-destination .google-account-identity { color: var(--ink); font-weight: 600; }
+.share-warning-chip { color: var(--warning); background: var(--warning-soft); white-space: normal; overflow-wrap: anywhere; }
+.share-transfer-help { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; color: var(--muted); font-size: .875rem; }
+.share-transfer-help p { flex: 1 1 240px; min-width: 0; }
+.share-transfer-effects { margin: 0; padding-left: 22px; color: var(--muted); }
+.share-transfer-effects li + li { margin-top: 8px; }
+.share-destination { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 10px; }
+.share-destination legend { max-width: 100%; padding: 0; margin-bottom: 12px; font-weight: 700; font-size: 15px; }
+.share-destination .share-destination-option { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 64px; padding: 12px; border: 1.5px solid var(--field-line); border-radius: var(--radius-small); color: var(--ink); background: var(--surface); font-size: .9375rem; cursor: pointer; }
+.create-panel .share-destination-option input[type='radio'] { appearance: auto; flex: none; width: 20px; height: 20px; min-width: 20px; min-height: 20px; margin: 0; padding: 0; border: revert; border-radius: revert; background: revert; color: inherit; accent-color: var(--focus); }
+.share-destination-option span { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.share-destination-option:has(input:checked) { border-color: var(--focus); outline: 1px solid var(--focus); }
+.share-destination-option:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.share-destination-help, .share-destination > .muted { margin-block: 4px 0; }
+.share-destination-help small { display: block; font-size: .8125rem; }
+.share-folder-preview { font-family: var(--mono); font-size: .8125rem; overflow-wrap: anywhere; }
 .share-create-status { font-size: .875rem; overflow-wrap: anywhere; }
 .share-create-status:empty { display: none; }
 .share-create-recovery { display: grid; gap: 16px; min-width: 0; }
 .share-create-recovery p { font-size: .875rem; }
 .share-create-recovery button { white-space: normal; overflow-wrap: anywhere; }
 .create-panel input:disabled, .share-destination:disabled { opacity: .7; cursor: not-allowed; }
-@media (max-width: 400px) { .share-destination { padding: 12px; } }
-@media (forced-colors: active) { .share-destination { border-color: CanvasText; } }
+@media (max-width: 600px) { .share-account-warning .button, .share-transfer-help .button { width: 100%; } }
+@media (forced-colors: active) {
+  .share-account-warning, .share-warning-chip, .share-destination-option { border: 1px solid CanvasText; }
+  .share-destination-option:has(input:checked), .share-destination-option:has(input:focus-visible) { outline-color: Highlight; }
+}
+
+/* Google setup and account management share the admin surface and theme tokens. */
+.google-accounts { margin-top: 32px; }
+.google-accounts h4 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.google-accounts .eyebrow { margin-bottom: 8px; }
+.google-accounts > [role='alert']:empty, .google-accounts > [role='status']:empty { display: none; }
+.google-client { margin-block: 24px; padding-block: 24px; border-block: 1px solid var(--divider); }
+.google-client > .muted { margin-top: 12px; }
+.google-setup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; padding-left: 24px; margin-block: 24px; }
+.google-setup li { padding-left: 4px; font-size: .9375rem; }
+.google-setup li::marker { font-family: var(--mono); font-weight: 600; }
+.google-setup strong { display: block; margin-bottom: 8px; }
+.google-setup code { font-family: var(--mono); overflow-wrap: anywhere; }
+.google-redirect { display: flex; gap: 12px; align-items: end; margin-top: 20px; }
+.google-redirect label { flex: 1; }
+.google-redirect input { font-family: var(--mono); font-size: .8125rem; }
+.google-redirect button { flex-shrink: 0; }
+.google-input-mode { display: flex; flex-wrap: wrap; gap: 12px 24px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.google-input-mode legend { padding: 0; margin-bottom: 12px; font-size: .9375rem; font-weight: 600; }
+.google-input-mode label { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.google-input-mode input { width: 20px; height: 20px; min-height: 20px; margin: 0; accent-color: var(--ink); }
+.google-accounts textarea { display: block; width: 100%; min-width: 0; margin-top: 8px; padding: 12px 16px; border: 1.5px solid var(--field-line); border-radius: var(--radius-small); color: var(--ink); background: var(--input); font: .875rem/1.6 var(--mono); resize: vertical; }
+.google-actions, .google-badges { display: flex; flex-wrap: wrap; gap: 10px; }
+.google-actions { margin-top: 20px; }
+.google-actions button { min-height: 44px; font-size: .875rem; }
+.google-warning { color: var(--warning); background: var(--warning-soft); border-radius: var(--radius-small); padding: 14px 16px; margin-top: 16px; font-size: .875rem; overflow-wrap: anywhere; }
+.google-account-list { list-style: none; padding: 0; margin: 24px 0 0; }
+.google-account-list > li { padding-block: 24px; border-top: 1px solid var(--divider); min-width: 0; }
+.google-account-list > li > .muted { margin-top: 12px; font-size: .875rem; }
+.google-email { overflow-wrap: anywhere; font-family: var(--mono); font-size: .875rem; margin-top: 4px; }
+.google-quota { margin-top: 16px; font-size: .875rem; }
+.google-quota progress { display: block; width: 100%; height: 8px; margin-top: 10px; border: 0; border-radius: 4px; overflow: hidden; background: var(--surface-soft); color: var(--ink); accent-color: var(--ink); }
+.google-quota progress::-webkit-progress-bar { background: var(--surface-soft); }
+.google-quota progress::-webkit-progress-value { background: var(--ink); border-radius: 0 4px 4px 0; }
+.google-quota progress::-moz-progress-bar { background: var(--ink); border-radius: 0 4px 4px 0; }
+.google-accounts :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+@media (max-width: 700px) {
+  .google-setup { grid-template-columns: minmax(0, 1fr); }
+  .google-redirect { flex-direction: column; align-items: stretch; }
+  .google-actions > button { flex: 1 1 150px; }
+}
+@media (forced-colors: active) {
+  .google-quota progress { border: 1px solid CanvasText; }
+  .google-quota progress::-webkit-progress-value { background: Highlight; forced-color-adjust: none; }
+  .google-quota progress::-moz-progress-bar { background: Highlight; forced-color-adjust: none; }
+  .google-warning, .google-badges .chip { border: 1px solid CanvasText; }
+}
 
 /* Analytics keeps verified totals separate from observed browser progress. */
 .admin-insights { display: grid; gap: 32px; margin-top: 0; min-width: 0; }

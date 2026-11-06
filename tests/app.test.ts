@@ -15,6 +15,11 @@ import { UploaderDatabase } from '../server/db.js';
 import { configuredPort, startServer } from '../server/main.js';
 import { SessionCipher } from '../server/upload-store.js';
 import { UploadService } from '../server/uploads.js';
+import { GoogleAccountsStore } from '../server/google-accounts-store.js';
+import { GoogleOAuthService } from '../server/google-oauth.js';
+import { DbDriveRegistry } from '../server/drive-registry.js';
+import { SecretCipher } from '../server/secret-cipher.js';
+import { ShareAccountChangeService } from '../server/share-account-change.js';
 
 const origin = 'https://uploader.example.test';
 const password = 'test-admin-password-only';
@@ -44,7 +49,7 @@ async function login() {
 
 describe('same-origin composition', () => {
   it('serves entrypoint and static assets with restrictive security headers', async () => {
-    for (const route of ['/', '/admin', '/admin/', '/admin/activity', '/admin/activity/', '/s/share-slug', '/s/share-slug/']) {
+    for (const route of ['/', '/admin', '/admin/', '/admin/activity', '/admin/activity/', '/admin/google', '/admin/google/', '/s/share-slug', '/s/share-slug/']) {
       const response = await request(app).get(route).expect(200);
       expect(response.text).toContain('SPA fixture');
       expect(response.headers['content-security-policy']).toContain("connect-src 'self' https://www.googleapis.com");
@@ -128,8 +133,57 @@ describe('same-origin composition', () => {
     } finally { await status.close(); }
   });
 
-  it('loads schema v2 before the app can serve requests', () => {
-    expect(db.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+  it('switches a share to a DB account end-to-end with admin/CSRF and the target adapter', async () => {
+    const store = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 1)]]), 1));
+    store.saveClient({ clientId: 'web-client', clientSecret: 'fixture-secret' });
+    const account = store.upsertAccount({ email: 'target@example.test', displayName: 'Target', permissionId: 'target-permission',
+      oauthClientId: 'web-client', refreshToken: 'target-token', rootFolderId: 'target-root' });
+    store.activateAccount(account.id, account.updated_at);
+    let child: Record<string, unknown> | undefined;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === 'https://oauth2.googleapis.com/token') {
+        expect(String(init?.body)).toContain('refresh_token=target-token');
+        return Response.json({ access_token: 'target-access', expires_in: 3600 });
+      }
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer target-access');
+      if (url.includes('/generateIds')) return Response.json({ ids: ['target-child'] });
+      if (url.includes('/about?')) return Response.json({ user: { permissionId: 'target-permission' }, storageQuota: {} });
+      if (url.includes('/files/target-root?')) return Response.json({ id: 'target-root', mimeType: 'application/vnd.google-apps.folder',
+        trashed: false, owners: [{ permissionId: 'target-permission' }], capabilities: { canAddChildren: true } });
+      if (url.includes('/files/target-child?')) return child ? Response.json(child) : new Response('', { status: 404 });
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        expect(body.parents).toEqual(['target-root']);
+        child = { id: 'target-child', name: body.name, mimeType: body.mimeType, parents: body.parents,
+          trashed: false, owners: [{ permissionId: 'target-permission' }], capabilities: { canAddChildren: true }, appProperties: body.appProperties };
+        return Response.json({ id: 'target-child' });
+      }
+      throw new Error('Unexpected mocked request');
+    });
+    const registry = new DbDriveRegistry(store, undefined, { fetch: fetcher });
+    const share = db.createShare({ title: 'Switch me', slug: 'switch-me', folder_id: 'old-folder' });
+    app = createApp({ appOrigin: origin, auth, uploads, staticDir, driveRegistry: registry,
+      shareAccountChange: new ShareAccountChangeService({ db, registry, instanceId: 'fixture' }) });
+    const path = `/api/admin/shares/${share.id}/account`;
+    const body = { accountId: account.id, expectedAccountId: 'env' };
+    await request(app).post(path).set('Origin', origin).send(body).expect(401);
+    const admin = await login();
+    const cookie = admin.headers['set-cookie'][0].split(';')[0];
+    await request(app).post(path).set('Origin', origin).set('Cookie', cookie).send(body).expect(403);
+    const changed = await request(app).post(path).set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', admin.body.csrfToken).send(body);
+    expect(changed.status).toBe(200);
+    expect(changed.body).toMatchObject({ accountId: account.id, accountEmail: 'target@example.test' });
+    expect(db.getShare(share.id)).toMatchObject({ account_id: account.id, folder_id: 'target-child' });
+    const calls = fetcher.mock.calls.length;
+    await request(app).post(path).set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', admin.body.csrfToken).send(body).expect(409);
+    expect(fetcher).toHaveBeenCalledTimes(calls);
+  });
+
+  it('loads schema v4 before the app can serve requests', () => {
+    expect(db.connection.prepare('SELECT version FROM schema_migrations ORDER BY version').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
     expect(db.connection.prepare('PRAGMA table_info(uploads)').all()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'sender_id' })]));
   });
 
@@ -198,6 +252,82 @@ describe('same-origin composition', () => {
     const prepare = vi.spyOn(db.connection, 'prepare').mockImplementation(() => { throw new Error('private DB error'); });
     await request(app).get('/health/ready').expect(503, { status: 'unavailable' });
     prepare.mockRestore();
+  });
+});
+
+describe('Google account app boundaries', () => {
+  let store: GoogleAccountsStore;
+  let oauth: GoogleOAuthService;
+  beforeEach(() => {
+    store = new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 1)]]), 1));
+    oauth = new GoogleOAuthService(store, { connect: vi.fn() }, { appOrigin: origin });
+    app = createApp({ appOrigin: origin, auth, uploads, staticDir,
+      googleAccounts: { store, oauth, registry: new DbDriveRegistry(store) } });
+  });
+
+  it('allows only the exact GET callback before the cross-site guard, without admin cookies', async () => {
+    const callback = vi.spyOn(oauth, 'callback').mockResolvedValue({ connected: false,
+      code: 'OAUTH_DENIED', setCookie: '', redirect: '/untrusted' });
+    const response = await request(app).get('/api/admin/google/callback?state=fixture&error=access_denied')
+      .set('Sec-Fetch-Site', 'cross-site').set('Origin', 'https://accounts.google.com').expect(303);
+    expect(response.headers.location).toBe('/admin?google=error&code=OAUTH_DENIED');
+    expect(response.headers['set-cookie'][0]).toContain('Max-Age=0');
+    expect(callback).toHaveBeenCalledWith('state=fixture&error=access_denied', undefined);
+    for (const path of ['/api/admin/google/callback/', '/API/admin/google/callback',
+      '/api/admin/google/Callback', '/api/admin/google/callback/extra', '/api/admin/google/accounts', '/api/auth/session']) {
+      await request(app).get(path).set('Sec-Fetch-Site', 'cross-site').expect(403);
+    }
+    await request(app).head('/api/admin/google/callback').set('Sec-Fetch-Site', 'cross-site').expect(403);
+    await request(app).post('/api/admin/google/callback').set('Sec-Fetch-Site', 'cross-site').send({}).expect(403);
+    expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('shares login/logout auth and enforces CSRF and the client-password attempt limiter', async () => {
+    await request(app).get('/api/admin/google/client').expect(401);
+    const admin = await login();
+    const cookie = admin.headers['set-cookie'][0].split(';')[0];
+    const body = { clientId: 'fixture.apps.googleusercontent.com', clientSecret: 'fixture-secret', currentPassword: password };
+    await request(app).get('/api/admin/google/client').set('Cookie', cookie).expect(200);
+    await request(app).put('/api/admin/google/client').set('Origin', origin).set('Cookie', cookie).send(body).expect(403);
+    await request(app).put('/api/admin/google/client').set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', admin.body.csrfToken).send(body).expect(200);
+    expect(store.getClient()?.clientId).toBe(body.clientId);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await request(app).put('/api/admin/google/client').set('Origin', origin).set('Cookie', cookie)
+        .set('X-CSRF-Token', admin.body.csrfToken).send({ ...body, currentPassword: 'wrong-password' }).expect(401);
+    }
+    await request(app).put('/api/admin/google/client').set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', admin.body.csrfToken).send(body).expect(429);
+    await request(app).post('/api/auth/logout').set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', admin.body.csrfToken).send({}).expect(204);
+    await request(app).get('/api/admin/google/accounts').set('Cookie', cookie).expect(401);
+  });
+
+  it('opens JSON PUT only for the exact client path and preserves parsing/body caps', async () => {
+    for (const path of ['/api/admin/google/client/', '/api/admin/google/Client', '/api/admin/google/accounts', '/api/uploads/file']) {
+      await request(app).put(path).set('Origin', origin).send({}).expect(415);
+    }
+    await request(app).put('/api/admin/google/client').set('Origin', origin).set('Content-Type', 'text/plain').send('secret').expect(415);
+    const malformed = await request(app).put('/api/admin/google/client').set('Origin', origin)
+      .set('Content-Type', 'application/json').send('{"secret":').expect(400);
+    expect(malformed.text).not.toContain('secret');
+    await request(app).put('/api/admin/google/client').set('Origin', origin).send({ json: 'x'.repeat(17 * 1024) }).expect(413);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    try {
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const call = httpRequest({ host: '127.0.0.1', port: (server.address() as AddressInfo).port,
+          path: '/api/admin/google/client', method: 'PUT', headers: { Origin: origin, 'Content-Type': 'application/json' } }, response => {
+          response.resume();
+          response.on('end', () => resolve(response.statusCode));
+        });
+        call.on('error', reject);
+        call.write(JSON.stringify({ json: 'x'.repeat(17 * 1024) }));
+        call.end();
+      });
+      expect(status).toBe(413);
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+    await request(app).put('/api/admin/google/client').set('Origin', origin).set('Content-Encoding', 'gzip').send({}).expect(415);
   });
 });
 

@@ -61,8 +61,9 @@ Thêm bằng **Add Variable** rồi **Done**, cuối cùng **Save** và **Restar
 | --- | --- |
 | `APP_ORIGIN` | `https://gather.hugolabs.site` |
 | `DATABASE_PATH` | `./data/uploader.sqlite` (tương đối so với Application root; đừng đặt trong `public_html`) |
-| `DRIVE_FOLDER_ID` | Folder cha do OAuth owner sở hữu và cấp quyền cho app |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Theo [Google setup](google-setup.md) |
+| `DRIVE_FOLDER_ID` | Tùy chọn, parent cho legacy `env`; bỏ hẳn khi chỉ dùng tài khoản DB |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Tùy chọn, phải đủ cả bộ với `DRIVE_FOLDER_ID` nếu dùng legacy `env`; không tạo biến rỗng |
+| `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_WEB_CLIENT_SECRET` | Cặp tùy chọn, ưu tiên DB và chỉ đọc trong tab **Tài khoản Google**/API; hoặc bỏ cả hai để lưu Web client qua tab **Tài khoản Google** (`/admin/google`), API là tùy chọn nâng cao theo [Google setup](google-setup.md) |
 | `ADMIN_PASSWORD` | ≥ 14 ký tự; nên chỉ dùng chữ, số, `-`, `_` |
 | `UPLOAD_URL_ENCRYPTION_KEY`, `SESSION_PEPPER` | `openssl rand -hex 32` (mỗi biến một giá trị riêng) |
 | `UPLOADER_INSTANCE_ID` | Giữ ổn định, ví dụ `team-uploader` |
@@ -94,7 +95,7 @@ Script in ra glibc cao nhất cần dùng (phải ≤ 2.28) và dòng `LOAD OK`.
 
 ### 6.3 Các file `server/schema*.sql`
 
-Code đọc `server/schema.sql`, `schema-v2.sql`, `schema-v3.sql` lúc khởi động (như `Dockerfile` đã copy). Bundle `dist` không chứa chúng, nên tạo `gather/server/` và upload đủ 3 file (từng file một); thiếu file thì app dừng với `ENOENT ... schema-v2.sql`.
+Code đọc SQL khi áp dụng migration lúc khởi động (Dockerfile copy riêng từng file). Bundle `dist` không chứa chúng: tạo `gather/server/` và upload đủ **bốn file**, từng file một: `server/schema.sql`, `server/schema-v2.sql`, `server/schema-v3.sql`, **`server/schema-v4.sql`**. File v4 phải nằm tại `gather/server/schema-v4.sql`, không phải `dist/server/`; thiếu schema cần áp dụng làm startup dừng với `ENOENT`. Không sửa/xóa SQL hoặc `schema_migrations` để downgrade.
 
 ## 7. Khởi động và kiểm tra
 
@@ -106,23 +107,17 @@ Code đọc `server/schema.sql`, `schema-v2.sql`, `schema-v3.sql` lúc khởi đ
    curl -sS -o /dev/null -w "%{http_code}\n" https://gather.hugolabs.site/api/auth/session  # 401 khi chưa đăng nhập
    ```
 
-3. Mở `/admin`, đăng nhập, tạo link, upload một file nhỏ bằng `/s/<slug>`.
-4. Khi cần debug mà chưa có log, trong cPanel Terminal chạy app một lần với đúng env của host (không in secret ra màn hình):
-
-   ```bash
-   source ~/nodevenv/gather/22/bin/activate && cd ~/gather
-   (set -a; eval "$(grep '^SetEnv ' ~/gather.hugolabs.site/.htaccess | sed -E 's/^SetEnv ([A-Z_]+) (.*)$/export \1="\2"/')"; set +a; PORT=3999 timeout 25 node app.mjs & sleep 9; curl -s -i http://127.0.0.1:3999/ | head -3; wait)
-   ```
-
-   `Server listening on port 3999` nghĩa là code và module native ổn; lỗi hiển thị thẳng ở đây (`stderr.log` trong Application root chỉ ghi khi LiteSpeed khởi động app).
+3. Mở `/admin`, đăng nhập; Admin có ba tab **Link chia sẻ** (`/admin`), **Hoạt động** (`/admin/activity`), **Tài khoản Google** (`/admin/google`). Vào **Tài khoản Google**: khi chưa cấu hình, làm theo ba bước Google Cloud (đúng project và bật Drive API; consent **External**, chỉ `drive.file`, **Publish app → Production**; tạo **Web application**). Dùng **Sao chép URI** để đăng ký chính xác `https://gather.hugolabs.site/api/admin/google/callback`; giữ cùng project với Desktop cũ nếu có. Ở bước 4 **Lưu ứng dụng Web**, thả/chọn **Tệp JSON** `web` (tối đa 16 KiB), dán **Nội dung JSON của ứng dụng Web**, hoặc chọn **Mã & bí mật**; nhập **Mật khẩu quản trị hiện tại** rồi **Lưu cấu hình**. Không cần legacy env để setup; lưu client không cần restart. Không nới origin guard. Xem [Google setup §2.1](google-setup.md#21-thiết-lập-web-oauth-qua-adminapi), gồm API tùy chọn nâng cao.
+4. Chỉ sau owner phê duyệt [live gate](operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật), bấm **Kết nối tài khoản Google** để consent/tạo root; sau callback app trở lại tab **Tài khoản Google**. Tab hiển thị thẻ trạng thái, dung lượng, số link và **Kiểm tra** / **★ Đặt mặc định** / **Kết nối lại** / **Tắt tài khoản** / **Bật lại** / **Xóa tài khoản** theo trạng thái, cùng khối **Ứng dụng OAuth** (thẻ `env` chỉ có **Kiểm tra**). Trong **Link chia sẻ**, dùng thẻ radio **Lưu vào tài khoản** khi tạo link; **Chuyển tài khoản** trên link chỉ đổi upload mới, không di chuyển file cũ/upload đang chạy. Tạo link và upload file thử theo gate. Kết quả deployment cũ ở đầu tài liệu không chứng minh multi-account Web OAuth đã qua gate; nếu chưa duyệt/chưa chạy, ghi **“live gate not run”**.
+5. Debug bằng `stderr.log` trong Application root và thông báo startup đã che secret; không eval `.htaccess` hoặc chạy process thứ hai cùng DB để dò lỗi. Nếu cần chạy foreground, Stop app và ngăn Passenger tự restart trước; dùng runtime secrets qua phương thức riêng tư được host hỗ trợ. Không in env, cookie, callback query, token hay resumable URL.
 
 ## 8. Cập nhật phiên bản
 
-1. `npm run build` ở máy dev. Tên file JS/CSS trong `dist/web/assets` có hash **thay đổi sau mỗi lần build**.
-2. Upload **toàn bộ `dist/web`** (cả `assets/`), không chỉ `index.html` — nếu `index.html` trỏ tới file chưa có, trang trắng vì asset trả 404. Cách gọn: nén `dist` rồi upload lên `gather/`, Extract ghi đè.
-3. Nếu `server/*.sql` hoặc code server (`dist/server`) đổi, upload cả chúng; thêm migration thì kiểm tra `schema-v*.sql` mới đã lên `gather/server/`.
-4. **Không** bấm *Run NPM Install* trừ khi `package.json` đổi dependency (khi đó lặp lại 6.2).
-5. **Save** → **Restart**, rồi chạy lại mục 7. Backup SQLite theo [operations §7](operations.md) trước khi migration.
+1. Build/kiểm tra ở máy dev (`npm run build`), giữ release cũ và tham chiếu secret version. Trước nâng cấp: mở cửa sổ bảo trì, chặn traffic mới, **Stop app và ngăn Passenger tự start lại**; không để process cũ/mới chồng nhau.
+2. **Sao lưu SQLite trước khi thay code/start bản mới** theo [operations §7](operations.md#7-backup--restore-sqlite--disaster-recovery). Dùng lệnh online backup đã có rồi kiểm integrity/foreign keys; hoặc sau khi dừng mọi writer, sao chép `uploader.sqlite` **cùng `uploader.sqlite-wal` và `uploader.sqlite-shm` nếu còn tồn tại** như một bộ đóng băng. Không tải riêng main DB lúc app đang chạy hay copy ba file tuần tự khi writer còn hoạt động. Giữ encryption key/pepper và secrets ngoài backup, có bản off-host được bảo vệ.
+3. Upload toàn bộ `dist` (cả `dist/web/assets` có hash mới và `dist/server`), không chỉ `index.html`. Upload đủ bốn SQL vào `gather/server/` như mục 6.3, đặc biệt **`schema-v4.sql`**. Không ghi đè/xóa `data/` hoặc backup khi Extract.
+4. **Không** bấm *Run NPM Install* trừ khi `package.json` đổi dependency (khi đó lặp lại 6.2). Kiểm native module và SQL trước **Save → Start**, rồi kiểm mục 7. Lần mở DB đầu tiên migrate v1–v3 lên v4, không cần chạy SQL thủ công.
+5. **Rollback:** Stop bản mới, giữ DB lỗi để điều tra. Binary chỉ hỗ trợ đến v3 từ chối DB v4; restore snapshot pre-migration vào directory mới, validate offline và trỏ `DATABASE_PATH`/secrets đúng phiên bản **trước khi start release cũ**. Không drop bảng/sửa version. Restore mất write sau snapshot, không hoàn tác Drive files/grants; xem runbook trước mở traffic.
 
 ## 9. Xử lý sự cố
 
@@ -143,9 +138,10 @@ Code đọc `server/schema.sql`, `schema-v2.sql`, `schema-v3.sql` lúc khởi đ
 
 - Secret nằm trong cPanel UI và `.htaccess` (plaintext, quyền tài khoản). Không đưa ảnh chụp màn hình có giá trị vào chat/ticket; nếu đã lộ, đổi `ADMIN_PASSWORD` và thu hồi/cấp lại refresh token Google.
 - Ứng dụng giữ `trust proxy = false` nên limiter theo IP socket gộp mọi người dùng sau proxy của host vào cùng một bucket (cùng giới hạn như khi chạy qua tunnel, xem [operations §5](operations.md)). Theo dõi mã 429; không bật `trust proxy` toàn cục.
-- Session đăng nhập và limiter nằm trong bộ nhớ: khi LiteSpeed dừng/khởi động lại process (Restart, ngủ do idle, nâng cấp host) người dùng phải đăng nhập lại.
-- Dùng đúng **một** instance. Không bật nhiều worker cho cùng DB.
-- Refresh token OAuth ở trạng thái External/Testing có thể hết hạn sau 7 ngày (xem [Google setup](google-setup.md)); khi đó upload báo lỗi Drive cho đến khi cấp lại token.
+- **D1: Gather giả định một tiến trình Node**. Session admin/sender, HTTP/allocation limiter và telemetry nằm trong bộ nhớ: LiteSpeed restart/idle shutdown/nâng cấp làm admin đăng xuất như trước, sender phải mở khóa lại. Telemetry best-effort không phải bằng chứng file hoàn tất.
+- Dùng đúng **một** instance/Passenger worker. Account/client/OAuth state mới nằm trong SQLite và registry đọc DB không biến toàn app thành multi-process-safe. Không bật cluster/rolling overlap.
+- Publish Web OAuth External sang **Production** trước rollout; Testing có thể hết refresh token sau 7 ngày, Production vẫn có thể revoke/expire. Không fallback link hỏng sang account khác.
+- Giữ nguyên encryption key: nó còn mã hóa refresh token DB/Web secret/OAuth verifier, không chỉ URL upload. Mất key cần restore key cũ hoặc nhập lại client/reconnect; không có rotate tự động. Revoke có thể ảnh hưởng grant của cùng owner/project, kể cả Desktop/env; xóa local chỉ revoke best-effort. Root provisioning phục hồi bằng reconnect cùng account, switch có thể để lại folder rỗng sau crash; xem [operations §6.4](operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery), không cleanup tự động.
 
 ---
 
@@ -204,8 +200,9 @@ Add each with **Add Variable** → **Done**, then **Save** and **Restart**. Do n
 | --- | --- |
 | `APP_ORIGIN` | `https://gather.hugolabs.site` |
 | `DATABASE_PATH` | `./data/uploader.sqlite` (relative to the Application root; keep it out of `public_html`) |
-| `DRIVE_FOLDER_ID` | Parent folder owned by the OAuth owner and authorized for the app |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | See [Google setup](google-setup.md) |
+| `DRIVE_FOLDER_ID` | Optional legacy `env` parent; omit entirely for DB-only accounts |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | Optional; supply the complete set with `DRIVE_FOLDER_ID` for legacy `env`, never empty variables |
+| `GOOGLE_WEB_CLIENT_ID`, `GOOGLE_WEB_CLIENT_SECRET` | Optional pair overriding DB and read-only in **Tài khoản Google**/API; or omit both and save the Web client through **Tài khoản Google** (`/admin/google`), with the API as an advanced option per [Google setup](google-setup.md) |
 | `ADMIN_PASSWORD` | ≥ 14 characters; prefer letters, digits, `-`, `_` |
 | `UPLOAD_URL_ENCRYPTION_KEY`, `SESSION_PEPPER` | `openssl rand -hex 32`, an independent value for each |
 | `UPLOADER_INSTANCE_ID` | Keep stable, for example `team-uploader` |
@@ -237,7 +234,7 @@ The script prints the highest glibc symbol it needs (must be ≤ 2.28) and a `LO
 
 ### 6.3 The `server/schema*.sql` files
 
-The code reads `server/schema.sql`, `schema-v2.sql` and `schema-v3.sql` at startup (the `Dockerfile` copies them for the same reason). The `dist` bundle does not contain them, so create `gather/server/` and upload all three, one at a time; without them the app exits with `ENOENT ... schema-v2.sql`.
+The code reads SQL when applying migrations at startup (the Dockerfile copies each file separately). The `dist` bundle does not contain them: create `gather/server/` and upload all **four files**, one at a time: `server/schema.sql`, `server/schema-v2.sql`, `server/schema-v3.sql`, and **`server/schema-v4.sql`**. The v4 file belongs at `gather/server/schema-v4.sql`, not `dist/server/`; a missing required schema stops startup with `ENOENT`. Never edit/delete SQL or `schema_migrations` to downgrade.
 
 ## 7. Start and verify
 
@@ -249,23 +246,17 @@ The code reads `server/schema.sql`, `schema-v2.sql` and `schema-v3.sql` at start
    curl -sS -o /dev/null -w "%{http_code}\n" https://gather.hugolabs.site/api/auth/session  # 401 when signed out
    ```
 
-3. Open `/admin`, sign in, create a link, and upload a small file through `/s/<slug>`.
-4. When there is no log to read, run the app once in cPanel Terminal with the host's real environment (secrets are not printed):
-
-   ```bash
-   source ~/nodevenv/gather/22/bin/activate && cd ~/gather
-   (set -a; eval "$(grep '^SetEnv ' ~/gather.hugolabs.site/.htaccess | sed -E 's/^SetEnv ([A-Z_]+) (.*)$/export \1="\2"/')"; set +a; PORT=3999 timeout 25 node app.mjs & sleep 9; curl -s -i http://127.0.0.1:3999/ | head -3; wait)
-   ```
-
-   `Server listening on port 3999` means the code and native module are fine; errors show directly (`stderr.log` in the Application root is only written when LiteSpeed starts the app).
+3. Open `/admin` and sign in; Admin has three tabs: **Link chia sẻ** (share links, `/admin`), **Hoạt động** (activity, `/admin/activity`), and **Tài khoản Google** (Google accounts, `/admin/google`). Open **Tài khoản Google**: when unconfigured, follow the three Google Cloud steps (correct project and enabled Drive API; **External** consent, only `drive.file`, **Publish app → Production**; create a **Web application**). Use **Sao chép URI** (copy URI) to register exactly `https://gather.hugolabs.site/api/admin/google/callback`; keep the same project as the old Desktop client, if present. At step 4, **Lưu ứng dụng Web** (save Web application), drop/select a `web` **Tệp JSON** (JSON file, up to 16 KiB), paste **Nội dung JSON của ứng dụng Web** (Web application JSON content), or select **Mã & bí mật** (ID & secret); enter **Mật khẩu quản trị hiện tại** (current admin password), then **Lưu cấu hình** (save configuration). No legacy env is needed for setup; saving the client needs no restart. Preserve the origin guard. See [Google setup §2.1](google-setup.md#21-set-up-web-oauth-through-adminapi), including the optional advanced API.
+4. Only after owner approval for the [live gate](operations.md#63-live-approval-gate--phê-duyệt-thao-tác-google-thật), select **Kết nối tài khoản Google** (connect Google account) for consent/root creation; the app returns to **Tài khoản Google** after the callback. The tab shows cards with status, storage, link count, and status-dependent **Kiểm tra** (check) / **★ Đặt mặc định** (set default) / **Kết nối lại** (reconnect) / **Tắt tài khoản** (disable) / **Bật lại** (re-enable) / **Xóa tài khoản** (delete), plus **Ứng dụng OAuth** (the `env` card only has **Kiểm tra**). In **Link chia sẻ**, use **Lưu vào tài khoản** radio cards when creating links; a link's **Chuyển tài khoản** (switch account) affects new uploads only, without moving old files/in-flight uploads. Create links and upload test files according to the gate. The historical deployment results above do not prove multi-account Web OAuth passed its gate; without approval/results report **“live gate not run”**.
+5. Debug using the Application root's `stderr.log` and redacted startup messages; do not eval `.htaccess` or run a second process against the same DB. For foreground diagnosis, Stop the app and prevent Passenger restarts first; supply secrets through a private host-supported method. Never print env, cookies, callback queries, tokens, or resumable URLs.
 
 ## 8. Updating
 
-1. `npm run build` on the dev machine. The JS/CSS file names in `dist/web/assets` carry a hash that **changes on every build**.
-2. Upload **the whole `dist/web`** (including `assets/`), not only `index.html`. If `index.html` points at files that are not there, the page is blank because assets return 404. Easiest: zip `dist`, upload it into `gather/`, Extract over the old files.
-3. If `server/*.sql` or server code (`dist/server`) changed, upload those too; for a new migration confirm the new `schema-v*.sql` is in `gather/server/`.
-4. **Do not** press *Run NPM Install* unless `package.json` dependencies changed (then repeat 6.2).
-5. **Save** → **Restart**, then redo section 7. Back up SQLite per [operations §7](operations.md) before a migration.
+1. Build/check on the dev machine (`npm run build`), retaining the old release and secret-version references. Before upgrading, schedule maintenance, block new traffic, **Stop the app and prevent Passenger auto-starts**; never overlap old/new processes.
+2. **Back up SQLite before replacing code/starting the upgrade** per [operations §7](operations.md#7-backup--restore-sqlite--disaster-recovery). Use the existing online backup command and integrity/foreign-key checks; alternatively, after stopping every writer, copy `uploader.sqlite` **with any remaining `uploader.sqlite-wal` and `uploader.sqlite-shm`** as one frozen set. Never download only the main DB while running or copy the three files sequentially with active writers. Keep matching key/pepper/secrets separately and protect an off-host backup.
+3. Upload the entire `dist` (including newly hashed `dist/web/assets` and `dist/server`), not just `index.html`. Upload all four SQL files into `gather/server/` per 6.3, especially **`schema-v4.sql`**. Do not overwrite/delete `data/` or backups during Extract.
+4. **Do not** press *Run NPM Install* unless `package.json` dependencies changed (then repeat 6.2). Verify native module/SQL before **Save → Start**, then repeat section 7. The first DB open migrates v1–v3 to v4; do not run the SQL manually.
+5. **Rollback:** Stop the upgrade and retain its DB for investigation. Binaries supporting at most v3 reject v4: restore the pre-migration snapshot into a new directory, validate offline, and select the matching `DATABASE_PATH`/secrets **before starting the old release**. Never drop tables/edit versions. Restore loses later writes, not Drive files/grants; consult the runbook before reopening traffic.
 
 ## 9. Troubleshooting
 
@@ -286,6 +277,7 @@ The code reads `server/schema.sql`, `schema-v2.sql` and `schema-v3.sql` at start
 
 - Secrets live in the cPanel UI and in `.htaccess` (plaintext, account-level access). Do not paste screenshots showing values into chats or tickets; if exposed, change `ADMIN_PASSWORD` and revoke/reissue the Google refresh token.
 - The app keeps `trust proxy = false`, so the socket-IP limiter puts every user behind the host's proxy into one bucket (same trade-off as behind a tunnel, see [operations §5](operations.md)). Watch for 429s; do not enable `trust proxy` globally.
-- Sessions and the limiter are in memory: when LiteSpeed stops or restarts the process (Restart, idle shutdown, host maintenance) users must sign in again.
-- Run exactly **one** instance. Do not enable multiple workers on the same DB.
-- An OAuth refresh token in External/Testing state may expire after 7 days (see [Google setup](google-setup.md)); until reissued, uploads fail with a Drive error.
+- **D1: Gather assumes one Node process**. Admin/sender sessions, HTTP/allocation limits and telemetry stay in memory: LiteSpeed restart/idle shutdown/maintenance signs admins out as before and senders must unlock again. Best-effort telemetry is not proof of completion.
+- Run exactly **one** instance/Passenger worker. SQLite-backed account/client/OAuth state and fresh registry reads do not make the entire app multi-process-safe. No cluster/overlapping rolling update.
+- Publish External Web OAuth to **Production** before rollout. Testing refresh tokens may expire after 7 days; Production grants can still expire/be revoked. Broken links never fall back to another account.
+- Keep the encryption key: it also encrypts DB refresh tokens/Web secrets/OAuth verifiers, not only upload URLs. Lost keys need restoration or client re-entry/reconnection; there is no automatic rotation. Revocation may affect the same owner's project grant, including Desktop/env; local deletion only revokes best-effort. Recover root provisioning by reconnecting the same account; switching may leave empty orphan folders after crashes. See [operations §6.4](operations.md#64-tài-khoản-khóa-và-phục-hồi--accounts-keys-and-recovery); never auto-clean up.

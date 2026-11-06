@@ -28,7 +28,7 @@ describe('strict upload contracts', () => {
   it.each([0, -1, 0.5, MAX_FILE_BYTES + 1, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, '100', null])('rejects invalid size %s', (sizeBytes) => {
     expect(createUploadRequestSchema.safeParse({ ...file, sizeBytes }).success).toBe(false);
   });
-  it.each(['folderId', 'parentId', 'ownerId', 'uploadUrl', 'fileId', 'driveFileId', 'status', 'shareId'])('rejects injected %s', (field) => {
+  it.each(['folderId', 'parentId', 'ownerId', 'uploadUrl', 'fileId', 'driveFileId', 'status', 'shareId', 'accountId', 'accountEmail'])('rejects injected %s', (field) => {
     expect(() => createUploadRequestSchema.parse({ ...file, [field]: 'attacker' })).toThrow(ContractValidationError);
     expect(() => memberUploadRequestSchema.parse({ ...file, uploaderName: 'Alice', [field]: 'attacker' })).toThrow(ContractValidationError);
   });
@@ -200,6 +200,16 @@ describe('Admin share contracts', () => {
     expect(createShareRequestSchema.parse({ ...valid, passcode: '1234', maxFileBytes: 100, expiresAt: null })).toMatchObject({ passcode: '1234', maxFileBytes: 100, expiresAt: null });
     expect(updateShareRequestSchema.parse({ passcode: null, active: false })).toEqual({ passcode: null, active: false });
     expect(updateShareRequestSchema.parse({ expiresAt: '2026-12-01T00:00:00.000Z' })).toEqual({ expiresAt: '2026-12-01T00:00:00.000Z' });
+  });
+  it('adds optional admin account selection without changing legacy output', () => {
+    for (const accountId of ['env', id]) {
+      expect(createShareRequestSchema.parse({ ...valid, accountId })).toEqual({ title: 'Team upload', folderId: valid.folderId, accountId });
+      expect(createShareRequestSchema.parse({ title: 'Team', folderMode: 'auto', accountId })).toEqual({ title: 'Team', folderMode: 'auto', accountId });
+    }
+    for (const accountId of [null, undefined, '', 'ENV', id.toUpperCase(), 'not-an-id', [id]]) {
+      expect(createShareRequestSchema.safeParse({ ...valid, accountId }).success).toBe(false);
+    }
+    expect(updateShareRequestSchema.safeParse({ accountId: id }).success).toBe(false);
   });
   it('accepts explicit auto/manual modes while preserving legacy manual output', () => {
     expect(createShareRequestSchema.parse({ ...valid, folderMode: 'manual' })).toEqual({ title: 'Team upload', folderMode: 'manual', folderId: valid.folderId });

@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, ArrowUpRight, LockKeyhole } from 'lucide-react';
 import type { ShareDto } from '../shared/contracts';
 import { ApiClient, ApiError } from './api';
 import { AdminDashboard, safeError } from './AdminDashboard';
+import { ADMIN_TABS, GOOGLE_CALLBACK_QUERY_KEYS, adminTabPath, parseGoogleCallback, resolveAdminTab } from './admin-navigation';
+import type { AdminTab } from './admin-navigation';
 import { UploadWorkspace, defaultMachineFactory } from './UploadWorkspace';
 import type { MachineFactory } from './UploadWorkspace';
 import './styles.css';
@@ -26,14 +28,26 @@ export function App({ api: suppliedApi, path = window.location.pathname, createM
   const [api] = useState(() => suppliedApi ?? new ApiClient());
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [route, setRoute] = useState(path);
-  useEffect(() => { setRoute(path); }, [path]);
+  const previousPath = useRef(path);
+  useEffect(() => {
+    if (previousPath.current !== path) {
+      previousPath.current = path;
+      setRoute(path);
+    }
+  }, [path]);
   useEffect(() => {
     const pop = () => setRoute(window.location.pathname);
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
   }, []);
-  const isAdmin = /^\/admin(?:\/activity)?\/?$/u.test(route);
-  const activity = route.replace(/\/$/u, '') === '/admin/activity';
+  const tab = resolveAdminTab(route);
+  const isAdmin = tab !== null;
+  const openAdminTab = useCallback((nextTab: AdminTab) => {
+    const href = adminTabPath(nextTab);
+    if (window.location.pathname !== href) window.history.pushState(null, '', href);
+    setRoute(href);
+  }, []);
+  const openGoogle = useCallback(() => openAdminTab('google'), [openAdminTab]);
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
   const [headerDestination, setHeaderDestination] = useState<HTMLDivElement | null>(null);
   let slug = '';
@@ -46,9 +60,9 @@ export function App({ api: suppliedApi, path = window.location.pathname, createM
     <a className="skip-link" href="#main">Đi đến nội dung</a>
     <header className="site-header">
       <div className="header-brand"><a className="wordmark logo" href="/" aria-label="Gather — trang chủ">gather<i className="brand-mark" aria-hidden="true" /><span className="wordmark-note">{isAdmin ? 'QUẢN TRỊ' : 'TEAM DRIVE'}</span></a>
-        {isAdmin && <nav className="tabs" aria-label="Quản trị">{[['/admin', 'Link chia sẻ'], ['/admin/activity', 'Hoạt động']].map(([href, label]) => <a key={href} href={href} aria-current={(href === '/admin/activity') === activity ? 'page' : undefined} onClick={(event) => {
+        {isAdmin && <nav className="tabs" aria-label="Quản trị">{ADMIN_TABS.map(({ tab: targetTab, path: href, label }) => <a key={href} href={href} aria-current={tab === targetTab ? 'page' : undefined} onClick={(event) => {
           if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault(); window.history.pushState(null, '', href); setRoute(href);
+          event.preventDefault(); openAdminTab(targetTab);
         }}>{label}</a>)}</nav>}
       </div>
       <div className="header-actions"><div ref={setHeaderDestination} />
@@ -57,7 +71,7 @@ export function App({ api: suppliedApi, path = window.location.pathname, createM
       </div>
     </header>
     <main id="main" tabIndex={-1}>
-      {isAdmin ? <AdminView api={api} activity={activity} headerActions={headerActions} /> : slug ? <MemberView key={slug} api={api} slug={slug} createMachine={createMachine} headerDestination={headerDestination} /> :
+      {tab !== null ? <AdminView api={api} tab={tab} onOpenGoogle={openGoogle} onCallbackRoute={setRoute} headerActions={headerActions} /> : slug ? <MemberView key={slug} api={api} slug={slug} createMachine={createMachine} headerDestination={headerDestination} /> :
         <section className="welcome"><p className="eyebrow">A LITTLE SPACE FOR BIG IDEAS</p><h1>Mọi khoảnh khắc.<br /><em>Một nơi lưu giữ.</em></h1><p>Mở link chia sẻ của nhóm để gửi ảnh và video, không cần tài khoản Google.</p><a className="button primary" href="/admin">Quản trị không gian <ArrowUpRight aria-hidden="true" /></a></section>}
     </main>
     <footer className="site-footer"><span>Ảnh & video, nguyên bản.</span><span>Gather / Team Drive</span></footer>
@@ -114,7 +128,23 @@ function MemberView({ api, slug, createMachine, headerDestination }: { api: ApiC
   </section>;
 }
 
-function AdminView({ api, activity, headerActions }: { api: ApiClient; activity: boolean; headerActions: HTMLDivElement | null }) {
+function AdminView({ api, tab, onOpenGoogle, onCallbackRoute, headerActions }: { api: ApiClient; tab: AdminTab; onOpenGoogle: () => void; onCallbackRoute: (path: string) => void; headerActions: HTMLDivElement | null }) {
+  // Capture safe metadata before cleanup and retain it through session checking/login.
+  const [callback] = useState(() => parseGoogleCallback(window.location.search));
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const callbackHandled = useRef(false);
+  useEffect(() => {
+    // StrictMode must not replay the replace or pull the user back after navigating away.
+    if (callbackHandled.current) return;
+    callbackHandled.current = true;
+    const url = new URL(window.location.href);
+    const needsCleanup = GOOGLE_CALLBACK_QUERY_KEYS.some((name) => url.searchParams.has(name));
+    if (!needsCleanup && !callback.isCallback) return;
+    for (const name of GOOGLE_CALLBACK_QUERY_KEYS) url.searchParams.delete(name);
+    if (callback.isCallback) url.pathname = adminTabPath('google');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    if (callback.isCallback) onCallbackRoute(url.pathname);
+  }, [callback, onCallbackRoute]);
   const [authenticated, setAuthenticated] = useState(false);
   const [checking, setChecking] = useState(true);
   const [password, setPassword] = useState('');
@@ -142,9 +172,10 @@ function AdminView({ api, activity, headerActions }: { api: ApiClient; activity:
   }
   return <section className="admin-layout">
     {authenticated && headerActions && createPortal(<button disabled={busy} onClick={() => { void logout(); }}>Đăng xuất</button>, headerActions)}
-    {(!activity || !authenticated) && <div className="admin-heading"><div><p className="eyebrow">GATHER / QUẢN TRỊ</p><h1>Không gian của nhóm.</h1></div></div>}
+    {(tab !== 'activity' || !authenticated) && <div className="admin-heading"><div><p className="eyebrow">{tab === 'google' ? 'GATHER / QUẢN TRỊ / TÀI KHOẢN GOOGLE' : 'GATHER / QUẢN TRỊ'}</p><h1>{tab === 'google' ? 'Nơi lưu của nhóm.' : 'Không gian của nhóm.'}</h1></div></div>}
+    {!bannerDismissed && callback.message && <div className={`google-callback-banner google-callback-banner--${callback.tone}`}><p role={callback.tone === 'error' ? 'alert' : 'status'}>{callback.message}</p><button type="button" onClick={() => setBannerDismissed(true)}>Đóng thông báo Google</button></div>}
     <Notice>{error}</Notice>
-    {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> : authenticated ? <AdminDashboard api={api} activity={activity} /> : <div className="login-panel"><LockKeyhole className="section-icon" aria-hidden="true" /><h2>Chào mừng trở lại.</h2><p className="muted">Đăng nhập để tạo và quản lý link nhận file.</p><form className="stack" onSubmit={login}><label>Mật khẩu Admin<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="primary" disabled={busy}>{busy ? 'Đang đăng nhập…' : 'Đăng nhập Admin'}<ArrowUpRight aria-hidden="true" /></button></form></div>}
+    {checking ? <p role="status">Đang kiểm tra phiên đăng nhập…</p> : authenticated ? <AdminDashboard api={api} tab={tab} onOpenGoogle={onOpenGoogle} /> : <div className="login-panel"><LockKeyhole className="section-icon" aria-hidden="true" /><h2>Chào mừng trở lại.</h2><p className="muted">Đăng nhập để tạo và quản lý link nhận file.</p><form className="stack" onSubmit={login}><label>Mật khẩu Admin<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label><button className="primary" disabled={busy}>{busy ? 'Đang đăng nhập…' : 'Đăng nhập Admin'}<ArrowUpRight aria-hidden="true" /></button></form></div>}
   </section>;
 }
 export default App;

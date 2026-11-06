@@ -6,7 +6,8 @@ import { ADMIN_COOKIE, SHARE_COOKIE, AuthService, createAuthRouter, hashPassword
 import { DatabaseConflictError, UploaderDatabase, openDatabase } from '../server/db.js';
 import { GoogleDriveAdapter, GoogleDriveError, validateUploadUrl } from '../server/google.js';
 import { SessionCipher } from '../server/upload-store.js';
-import { UploadService } from '../server/uploads.js';
+import { UploadService, createUploadsRouter } from '../server/uploads.js';
+import { ShareAccountChangeService } from '../server/share-account-change.js';
 import type { UploadDrive } from '../server/uploads.js';
 import { createRateLimiter } from '../server/security.js';
 import { createApp } from '../server/app.js';
@@ -88,6 +89,42 @@ describe('Security Boundaries Audit Test Suite', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  describe('share account transfer boundary', () => {
+    it('requires admin, origin and CSRF, validates the body, and maps CAS conflicts without exposing secrets', async () => {
+      const transferDrive = { generateFileId: vi.fn(async () => 'new-env-folder'),
+        createFolder: vi.fn(async (input: { folderId: string }) => ({ folderId: input.folderId })) };
+      const transfer = new ShareAccountChangeService({ db, registry: { forAccount: () => transferDrive },
+        rootFolderId: 'env-root', instanceId: 'test-instance' });
+      const change = vi.spyOn(transfer, 'change');
+      const routerApp = express();
+      routerApp.use(express.json());
+      routerApp.use('/api', createUploadsRouter({ service, auth, appOrigin: origin, shareAccountChange: transfer }));
+      const path = `/api/admin/shares/${shareId}/account`;
+      const body = { accountId: 'env', expectedAccountId: 'env' };
+      const admin = (await auth.loginAdmin(validAdminPassword))!;
+      const cookie = `${ADMIN_COOKIE}=${admin.token}`;
+      await request(routerApp).post(path).set('Origin', origin).send(body).expect(401);
+      await request(routerApp).post(path).set('Origin', origin).set('Cookie', shareCookie)
+        .set('X-CSRF-Token', shareCsrf).send(body).expect(401);
+      await request(routerApp).post(path).set('Cookie', cookie).set('X-CSRF-Token', admin.csrfToken).send(body).expect(403);
+      await request(routerApp).post(path).set('Origin', 'https://attacker.example').set('Cookie', cookie)
+        .set('X-CSRF-Token', admin.csrfToken).send(body).expect(403);
+      await request(routerApp).post(path).set('Origin', origin).set('Cookie', cookie).send(body).expect(403);
+      const post = (value: object) => request(routerApp).post(path).set('Origin', origin).set('Cookie', cookie)
+        .set('X-CSRF-Token', admin.csrfToken).send(value);
+      await post({ ...body, requestId: randomUUID() }).expect(400);
+      await post({ ...body, accountId: 'not-an-account' }).expect(400);
+      expect(change).not.toHaveBeenCalled();
+      const stale = await post({ ...body, expectedAccountId: randomUUID() }).expect(409);
+      expect(stale.body.error).toMatchObject({ code: 'SHARE_ACCOUNT_CHANGED', retryable: false });
+      const noop = await post(body).expect(200);
+      expect(noop.body).toMatchObject({ id: shareId, accountId: 'env', accountEmail: null });
+      expect(transferDrive.generateFileId).not.toHaveBeenCalled();
+      expect(transferDrive.createFolder).not.toHaveBeenCalled();
+      expect(JSON.stringify([noop.body, stale.body])).not.toMatch(/token|secret|ciphertext|passcode_hash/);
+    });
   });
 
   describe('1. Admin Auth & scrypt Cryptographic Boundary', () => {

@@ -1,0 +1,121 @@
+/* Shared account primitives: inherit the current .app / dark-island tokens. */
+.google-account-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+}
+.google-account-avatar-small { width: 30px; height: 30px; font-size: 13px; }
+.google-account-identity { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.google-account-identity > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.google-account-quota { min-width: 0; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.google-account-quota p { margin-block: 8px; }
+.google-account-quota progress {
+  display: block;
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  accent-color: var(--ink);
+}
+.google-account-quota progress::-webkit-progress-bar { background: var(--surface-soft); }
+.google-account-quota progress::-webkit-progress-value { background: var(--ink); border-radius: 999px; }
+.google-account-quota progress::-moz-progress-bar { background: var(--ink); border-radius: 999px; }
+.google-account-quota .google-account-quota-warning { color: var(--warning); background: var(--warning-soft); padding: 8px 12px; border-radius: var(--radius-small); }
+.google-account-radio-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+.google-account-radio-group > legend { padding: 0; margin-bottom: 12px; font-weight: 700; color: var(--ink); }
+.google-account-radio-options { display: grid; gap: 10px; min-width: 0; }
+.google-account-radio-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 12px;
+  border: 1.5px solid var(--field-line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.google-account-radio-card[data-selected='true'] { border-color: var(--focus); outline: 1px solid var(--focus); }
+.google-account-radio-card:focus-within { outline: 3px solid var(--focus); outline-offset: 3px; }
+.google-account-radio-card[data-unavailable='true'], .google-account-radio-group:disabled .google-account-radio-card { cursor: not-allowed; border-style: dashed; }
+/* Defeat text-input sizing, including .create-panel input, without custom radio UI. */
+.google-account-radio-group .google-account-radio-card input[type='radio'] {
+  appearance: auto;
+  display: inline-block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  margin: 0;
+  border: revert;
+  border-radius: revert;
+  background: revert;
+  color: inherit;
+  accent-color: var(--focus);
+}
+.google-account-radio-text { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.google-account-radio-text > strong { font-size: .9375rem; }
+.google-account-radio-text > span { color: var(--muted); font-size: .8125rem; font-weight: 400; }
+.google-account-radio-text > .google-account-radio-reason { color: var(--ink); }
+
+/* Shared semantic CTAs; do not change the meaning of global .primary. */
+.app button.google-accent, .app a.google-accent { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.app button.google-accent:hover:not(:disabled), .app a.google-accent:hover { background: var(--accent); color: var(--on-accent); opacity: .9; }
+.app button.google-danger { background: var(--danger); color: var(--danger-soft); border-color: var(--danger); }
+.app button.google-danger:hover:not(:disabled) { background: var(--danger); color: var(--danger-soft); opacity: .9; }
+
+.admin-dialog {
+  width: min(620px, calc(100% - 32px));
+  max-width: calc(100% - 32px);
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  margin: auto;
+  padding: 28px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.admin-dialog::backdrop { background: color-mix(in srgb, var(--dark-surface) 65%, transparent); }
+.admin-dialog > form { display: grid; gap: 20px; min-width: 0; }
+.admin-dialog h2 { margin: 0; font-size: 1.5rem; }
+.admin-dialog-description { color: var(--muted); }
+.admin-dialog-description p { margin: 0; }
+.admin-dialog-fields, .admin-dialog-actions { min-width: 0; padding: 0; margin: 0; border: 0; }
+.admin-dialog-fields { display: grid; gap: 16px; }
+.admin-dialog-fields:empty { display: none; }
+.admin-dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+.admin-dialog-actions button { min-height: 44px; }
+.admin-dialog [role='alert'] { color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-small); padding: 12px; }
+@media (max-width: 600px) {
+  .admin-dialog { padding: 20px; }
+  .admin-dialog-actions > button { flex: 1 1 100%; }
+}
+@media (forced-colors: active) {
+  .google-account-avatar, .google-account-radio-card, .admin-dialog { border-color: CanvasText; }
+  .google-account-radio-card[data-selected='true'], .google-account-radio-card:focus-within { outline-color: Highlight; }
+  .google-account-quota progress { border-color: CanvasText; forced-color-adjust: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .google-account-radio-card, .admin-dialog button { transition: none; }
+}

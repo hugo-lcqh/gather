@@ -85,8 +85,12 @@ export class AuthService {
     this.sessions.set(tokenHash(token), session);
     return { ...identity, token, csrfToken: this.csrf(token), expiresAt: expires };
   }
+  /** Reauthenticate sensitive settings without allocating or replacing a session. */
+  async verifyAdminPassword(password: unknown): Promise<boolean> {
+    return verifyPassword(password, await this.adminHash);
+  }
   async loginAdmin(password: unknown): Promise<IssuedSession | undefined> {
-    if (!await verifyPassword(password, await this.adminHash)) return undefined;
+    if (!await this.verifyAdminPassword(password)) return undefined;
     return this.issue('admin');
   }
   async unlockShare(slug: string, pin: unknown): Promise<IssuedSession | undefined> {

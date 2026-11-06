@@ -17,6 +17,9 @@ export const ERROR_CODES = [
   'RATE_LIMITED', 'CAPACITY_EXCEEDED', 'DRIVE_QUOTA_EXCEEDED',
   'DRIVE_AUTH_UNAVAILABLE', 'DRIVE_UNAVAILABLE', 'SESSION_EXPIRED',
   'UPLOAD_MISMATCH', 'NOT_FOUND', 'CONFLICT', 'SHARE_EXPIRED', 'SHARE_INACTIVE',
+  'OAUTH_CLIENT_NOT_WEB', 'OAUTH_CLIENT_FROM_ENV', 'OAUTH_CLIENT_NOT_CONFIGURED',
+  'OAUTH_CALLBACK_INVALID', 'OAUTH_STATE_INVALID', 'OAUTH_DENIED', 'OAUTH_TOKEN_INVALID',
+  'SCOPE_NOT_GRANTED', 'ACCOUNT_LIMIT_REACHED', 'ACCOUNT_IN_USE', 'SHARE_ACCOUNT_CHANGED',
 ] as const;
 export type ErrorCode = typeof ERROR_CODES[number];
 export interface ApiErrorResponse {
@@ -32,6 +35,7 @@ export type LogoutResponse = void;
 // Only admins choose manual or auto provisioning; member requests never choose a folder.
 export type CreateShareRequest = {
   title: string;
+  accountId?: GoogleAccountId;
   passcode?: string;
   maxFileBytes?: number;
   expiresAt?: string | null;
@@ -56,7 +60,12 @@ export interface ShareDto {
   active: boolean;
   requiresPasscode: boolean;
 }
-export interface AdminShareDto extends ShareDto { folderId: string }
+export interface AdminShareDto extends ShareDto {
+  folderId: string;
+  // Optional while legacy env-only producers upgrade; never present on ShareDto.
+  accountId?: GoogleAccountId;
+  accountEmail?: string | null;
+}
 export type CreateShareResponse = AdminShareDto;
 export type UpdateShareResponse = AdminShareDto;
 export interface ListSharesResponse { shares: AdminShareDto[] }
@@ -158,9 +167,62 @@ export interface DriveStatusResponse {
   errorCode: ErrorCode | null;
 }
 
+// Admin Google contracts. Credentials occur only in the PUT request, never in DTOs.
+export type GoogleAccountId = string; // Runtime: literal "env" or canonical UUID v4.
+export const GOOGLE_ACCOUNT_STATUSES = ['provisioning', 'active', 'needs_reauth', 'disabled'] as const;
+export type GoogleAccountStatus = typeof GOOGLE_ACCOUNT_STATUSES[number];
+export const GOOGLE_WARNING_CODES = ['REDIRECT_URI_MISSING'] as const;
+export type GoogleWarningCode = typeof GOOGLE_WARNING_CODES[number];
+export const GOOGLE_CALLBACK_ERROR_CODES = [
+  'OAUTH_CLIENT_NOT_CONFIGURED', 'OAUTH_CALLBACK_INVALID', 'OAUTH_STATE_INVALID',
+  'OAUTH_DENIED', 'OAUTH_TOKEN_INVALID', 'SCOPE_NOT_GRANTED', 'ACCOUNT_LIMIT_REACHED',
+  'DRIVE_AUTH_UNAVAILABLE', 'DRIVE_UNAVAILABLE',
+] as const satisfies readonly ErrorCode[];
+export type GoogleCallbackErrorCode = typeof GOOGLE_CALLBACK_ERROR_CODES[number];
+export const MAX_GOOGLE_CLIENT_JSON_BYTES = 16 * 1024;
+export interface GoogleQuotaDto { limit: string | null; usage: string | null }
+export const GOOGLE_ACCOUNT_HEALTH_ERROR_CODES = ['DRIVE_AUTH_UNAVAILABLE', 'DRIVE_QUOTA_EXCEEDED', 'DRIVE_UNAVAILABLE'] as const;
+export interface GoogleAccountHealthDto {
+  state: 'connected' | 'error' | 'unknown';
+  errorCode?: typeof GOOGLE_ACCOUNT_HEALTH_ERROR_CODES[number];
+}
+export interface GoogleAccountDto {
+  id: GoogleAccountId;
+  /** Null only for the virtual env account before its identity is cached. */
+  email: string | null;
+  displayName: string;
+  status: GoogleAccountStatus;
+  isDefault: boolean;
+  rootFolderId: string | null;
+  shareCount: number;
+  quota: GoogleQuotaDto | null;
+  /** Absent only on legacy/internal projections; the accounts API always supplies cached health. */
+  health?: GoogleAccountHealthDto;
+}
+export interface GoogleClientResponse {
+  configured: boolean;
+  source: 'env' | 'db' | null;
+  clientIdHint: string | null;
+  redirectUri: string;
+}
+export type PutGoogleClientRequest = { currentPassword: string } & (
+  | { clientId: string; clientSecret: string; json?: never }
+  | { json: string; clientId?: never; clientSecret?: never }
+);
+// Parsed input only, not a response contract.
+export interface GoogleWebClientInput { clientId: string; clientSecret: string; redirectUris?: string[] }
+export interface PutGoogleClientResponse extends GoogleClientResponse { warnings: GoogleWarningCode[] }
+export interface ListGoogleAccountsResponse { accounts: GoogleAccountDto[] }
+export interface ConnectGoogleAccountResponse { authUrl: string }
+export interface UpdateGoogleAccountRequest { disabled?: boolean; isDefault?: true }
+export type CheckGoogleAccountResponse = GoogleAccountDto;
+export type UpdateGoogleAccountResponse = GoogleAccountDto;
+export interface DeleteGoogleAccountResponse { revoked: boolean }
+export interface ChangeShareAccountRequest { accountId: GoogleAccountId; expectedAccountId: GoogleAccountId }
+export type ChangeShareAccountResponse = AdminShareDto;
+
 export class ContractValidationError extends Error {
-  readonly code = 'INVALID_REQUEST';
-  constructor(readonly field: string) {
+  constructor(readonly field: string, readonly code: ErrorCode = 'INVALID_REQUEST') {
     super(`Invalid request field: ${field}`);
     this.name = 'ContractValidationError';
   }
@@ -239,6 +301,143 @@ function uuid(value: unknown, field: string): string {
   return value;
 }
 export const uuidV4Schema = contract<string>((value) => uuid(value, 'id'));
+function googleAccountId(value: unknown, field: string): GoogleAccountId {
+  return value === 'env' ? value : uuid(value, field);
+}
+export const googleAccountIdSchema = contract<GoogleAccountId>((value) => googleAccountId(value, 'accountId'));
+export const googleWarningCodeSchema = contract<GoogleWarningCode>((value) => enumValue(value, GOOGLE_WARNING_CODES, 'warning'));
+export const googleCallbackErrorCodeSchema = contract<GoogleCallbackErrorCode>((value) => enumValue(value, GOOGLE_CALLBACK_ERROR_CODES, 'code'));
+// Never reflect untrusted JSON keys (which may themselves contain credentials) in errors.
+function googleObject(value: unknown, keys: readonly string[], field = 'body'): Record<string, unknown> {
+  try { return object(value, keys); }
+  catch (error) {
+    if (!(error instanceof ContractValidationError)) throw error;
+    throw new ContractValidationError(field);
+  }
+}
+function httpUrl(value: unknown, field: string): string {
+  const result = text(value, field, 2048);
+  let url: URL;
+  try { url = new URL(result); }
+  catch { throw new ContractValidationError(field); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new ContractValidationError(field);
+  return result;
+}
+function clientCredential(value: unknown, field: string): string {
+  const result = text(value, field, field === 'clientId' ? 256 : 1024);
+  if (/\s/u.test(result)) throw new ContractValidationError(field);
+  return result;
+}
+export const googleWebClientJsonSchema = contract<GoogleWebClientInput>((value) => {
+  if (typeof value !== 'string' || !value.length || new TextEncoder().encode(value).length > MAX_GOOGLE_CLIENT_JSON_BYTES) throw new ContractValidationError('json');
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); }
+  catch { throw new ContractValidationError('json'); }
+  const root = googleObject(parsed, ['web', 'installed'], 'json');
+  if ('installed' in root) throw new ContractValidationError('json', 'OAUTH_CLIENT_NOT_WEB');
+  const web = googleObject(root.web, ['client_id', 'client_secret', 'redirect_uris', 'project_id', 'auth_uri', 'token_uri', 'auth_provider_x509_cert_url', 'javascript_origins'], 'json');
+  let redirectUris: string[] | undefined;
+  if ('redirect_uris' in web) {
+    if (!Array.isArray(web.redirect_uris) || web.redirect_uris.length > 100) throw new ContractValidationError('redirect_uris');
+    redirectUris = web.redirect_uris.map((uri) => httpUrl(uri, 'redirect_uris'));
+  }
+  return {
+    clientId: clientCredential(web.client_id, 'clientId'), clientSecret: clientCredential(web.client_secret, 'clientSecret'),
+    ...(redirectUris !== undefined ? { redirectUris } : {}),
+  };
+});
+export const putGoogleClientRequestSchema = contract<PutGoogleClientRequest>((value) => {
+  const body = googleObject(value, ['currentPassword', 'clientId', 'clientSecret', 'json']);
+  // Match login's UTF-8 limit and preserve the password verbatim for verify-only auth.
+  if (typeof body.currentPassword !== 'string' || !body.currentPassword.length || new TextEncoder().encode(body.currentPassword).length > 1024) throw new ContractValidationError('currentPassword');
+  if ('json' in body) {
+    if ('clientId' in body || 'clientSecret' in body) throw new ContractValidationError('body');
+    googleWebClientJsonSchema.parse(body.json);
+    return { currentPassword: body.currentPassword, json: body.json as string };
+  }
+  return { currentPassword: body.currentPassword, clientId: clientCredential(body.clientId, 'clientId'), clientSecret: clientCredential(body.clientSecret, 'clientSecret') };
+});
+export const updateGoogleAccountRequestSchema = contract<UpdateGoogleAccountRequest>((value) => {
+  const body = googleObject(value, ['disabled', 'isDefault']);
+  if (Object.keys(body).length === 0) throw new ContractValidationError('body');
+  if ('isDefault' in body && body.isDefault !== true) throw new ContractValidationError('isDefault');
+  const result: UpdateGoogleAccountRequest = {
+    ...('disabled' in body ? { disabled: boolean(body.disabled, 'disabled') } : {}),
+    ...('isDefault' in body ? { isDefault: true as const } : {}),
+  };
+  if (result.disabled && result.isDefault) throw new ContractValidationError('isDefault');
+  return result;
+});
+export const changeShareAccountRequestSchema = contract<ChangeShareAccountRequest>((value) => {
+  const body = googleObject(value, ['accountId', 'expectedAccountId']);
+  return { accountId: googleAccountId(body.accountId, 'accountId'), expectedAccountId: googleAccountId(body.expectedAccountId, 'expectedAccountId') };
+});
+function quotaBytes(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/u.test(value)) throw new ContractValidationError(field);
+  return value;
+}
+export const googleQuotaDtoSchema = contract<GoogleQuotaDto>((value) => {
+  const body = googleObject(value, ['limit', 'usage']);
+  return { limit: quotaBytes(body.limit, 'limit'), usage: quotaBytes(body.usage, 'usage') };
+});
+export const googleAccountHealthDtoSchema = contract<GoogleAccountHealthDto>((value) => {
+  const body = googleObject(value, ['state', 'errorCode']);
+  const state = enumValue(body.state, ['connected', 'error', 'unknown'], 'state');
+  if ('errorCode' in body) {
+    if (state !== 'error') throw new ContractValidationError('errorCode');
+    return { state, errorCode: enumValue(body.errorCode, GOOGLE_ACCOUNT_HEALTH_ERROR_CODES, 'errorCode') };
+  }
+  return { state };
+});
+export const googleAccountDtoSchema = contract<GoogleAccountDto>((value) => {
+  const body = googleObject(value, ['id', 'email', 'displayName', 'status', 'isDefault', 'rootFolderId', 'shareCount', 'quota', 'health']);
+  const rootFolderId = body.rootFolderId === null ? null : text(body.rootFolderId, 'rootFolderId', 200);
+  if (rootFolderId !== null && !/^[A-Za-z0-9_-]+$/u.test(rootFolderId)) throw new ContractValidationError('rootFolderId');
+  const status = enumValue(body.status, GOOGLE_ACCOUNT_STATUSES, 'status');
+  const isDefault = boolean(body.isDefault, 'isDefault');
+  if (isDefault && status !== 'active') throw new ContractValidationError('isDefault');
+  const id = googleAccountId(body.id, 'id');
+  return {
+    id, email: id === 'env' && body.email === null ? null : text(body.email, 'email', 320), displayName: text(body.displayName, 'displayName', 200, 0),
+    status, isDefault, rootFolderId, shareCount: integer(body.shareCount, 'shareCount'),
+    quota: body.quota === null ? null : googleQuotaDtoSchema.parse(body.quota),
+    ...('health' in body ? { health: googleAccountHealthDtoSchema.parse(body.health) } : {}),
+  };
+});
+export const listGoogleAccountsResponseSchema = contract<ListGoogleAccountsResponse>((value) => {
+  const body = googleObject(value, ['accounts']);
+  if (!Array.isArray(body.accounts) || body.accounts.length > 11) throw new ContractValidationError('accounts');
+  const accounts = body.accounts.map(googleAccountDtoSchema.parse);
+  if (accounts.filter(({ id }) => id !== 'env').length > 10 || new Set(accounts.map(({ id }) => id)).size !== accounts.length || accounts.filter(({ isDefault }) => isDefault).length > 1) throw new ContractValidationError('accounts');
+  return { accounts };
+});
+function googleClientFields(body: Record<string, unknown>): GoogleClientResponse {
+  const configured = boolean(body.configured, 'configured');
+  const source = body.source === null ? null : enumValue(body.source, ['env', 'db'], 'source');
+  const clientIdHint = body.clientIdHint === null ? null : text(body.clientIdHint, 'clientIdHint', 32);
+  if (configured !== (source !== null) || configured !== (clientIdHint !== null)) throw new ContractValidationError('configured');
+  return { configured, source, clientIdHint, redirectUri: httpUrl(body.redirectUri, 'redirectUri') };
+}
+export const googleClientResponseSchema = contract<GoogleClientResponse>((value) => googleClientFields(googleObject(value, ['configured', 'source', 'clientIdHint', 'redirectUri'])));
+export const putGoogleClientResponseSchema = contract<PutGoogleClientResponse>((value) => {
+  const body = googleObject(value, ['configured', 'source', 'clientIdHint', 'redirectUri', 'warnings']);
+  if (!Array.isArray(body.warnings) || body.warnings.length > GOOGLE_WARNING_CODES.length) throw new ContractValidationError('warnings');
+  return { ...googleClientFields(body), warnings: body.warnings.map(googleWarningCodeSchema.parse) };
+});
+export const connectGoogleAccountResponseSchema = contract<ConnectGoogleAccountResponse>((value) => {
+  const body = googleObject(value, ['authUrl']);
+  const authUrl = httpUrl(body.authUrl, 'authUrl');
+  const url = new URL(authUrl);
+  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth') throw new ContractValidationError('authUrl');
+  return { authUrl };
+});
+export const checkGoogleAccountResponseSchema = googleAccountDtoSchema;
+export const updateGoogleAccountResponseSchema = googleAccountDtoSchema;
+export const deleteGoogleAccountResponseSchema = contract<DeleteGoogleAccountResponse>((value) => {
+  const body = googleObject(value, ['revoked']);
+  return { revoked: boolean(body.revoked, 'revoked') };
+});
 function uploadFields(body: Record<string, unknown>): CreateUploadRequest {
   if (!ALLOWED_MIME_TYPES.includes(body.mimeType as AllowedMimeType)) throw new ContractValidationError('mimeType');
   return { name: normalizeFileName(body.name), mimeType: body.mimeType as AllowedMimeType, sizeBytes: parseByteSize(body.sizeBytes) };
@@ -270,7 +469,7 @@ export const legacyMemberLoginRequestSchema = contract<LegacyMemberLoginRequest>
   return { username, password: text(body.password, 'password', 1024) };
 });
 export const createShareRequestSchema = contract<CreateShareRequest>((value) => {
-  const body = object(value, ['title', 'folderMode', 'folderId', 'passcode', 'maxFileBytes', 'expiresAt']);
+  const body = object(value, ['title', 'folderMode', 'folderId', 'passcode', 'maxFileBytes', 'expiresAt', 'accountId']);
   const folderMode = 'folderMode' in body ? enumValue(body.folderMode, ['auto', 'manual'], 'folderMode') : 'manual';
   let result: CreateShareRequest;
   if (folderMode === 'auto') {
@@ -283,6 +482,7 @@ export const createShareRequestSchema = contract<CreateShareRequest>((value) => 
     if (!/^[A-Za-z0-9_-]+$/u.test(folderId)) throw new ContractValidationError('folderId');
     result = { title, folderId, ...('folderMode' in body ? { folderMode } : {}) };
   }
+  if ('accountId' in body) result.accountId = googleAccountId(body.accountId, 'accountId');
   if ('passcode' in body) result.passcode = text(body.passcode, 'passcode', 256, 4);
   if ('maxFileBytes' in body) result.maxFileBytes = parseByteSize(body.maxFileBytes, 'maxFileBytes');
   if ('expiresAt' in body) result.expiresAt = timestamp(body.expiresAt);
@@ -477,6 +677,19 @@ export const driveStatusResponseSchema = contract<DriveStatusResponse>((value) =
   };
 });
 
+export const changeShareAccountResponseSchema = contract<ChangeShareAccountResponse>((value) => {
+  const body = googleObject(value, ['id', 'slug', 'title', 'maxFileBytes', 'expiresAt', 'createdAt', 'active', 'requiresPasscode', 'folderId', 'accountId', 'accountEmail']);
+  const folderId = text(body.folderId, 'folderId', 200);
+  if (!/^[A-Za-z0-9_-]+$/u.test(folderId)) throw new ContractValidationError('folderId');
+  return {
+    id: uuid(body.id, 'id'), slug: text(body.slug, 'slug', 200), title: text(body.title, 'title', 200),
+    maxFileBytes: parseByteSize(body.maxFileBytes, 'maxFileBytes'), expiresAt: timestamp(body.expiresAt),
+    createdAt: requiredTimestamp(body.createdAt, 'createdAt'), active: boolean(body.active, 'active'),
+    requiresPasscode: boolean(body.requiresPasscode, 'requiresPasscode'), folderId,
+    accountId: googleAccountId(body.accountId, 'accountId'), accountEmail: body.accountEmail === null ? null : text(body.accountEmail, 'accountEmail', 320),
+  };
+});
+
 // Route map is a compile-time API contract; authorization remains server-side.
 export interface ApiContracts {
   'POST /api/auth/login': { request: LoginRequest; response: AuthResponse };
@@ -488,6 +701,14 @@ export interface ApiContracts {
   'GET /api/admin/uploaders': { request: UploadersQuery; response: UploadersResponse };
   'GET /api/admin/uploads': { request: AdminUploadsQuery; response: AdminUploadsResponse };
   'GET /api/admin/drive-status': { request: DriveStatusQuery; response: DriveStatusResponse };
+  'GET /api/admin/google/client': { request: void; response: GoogleClientResponse };
+  'PUT /api/admin/google/client': { request: PutGoogleClientRequest; response: PutGoogleClientResponse };
+  'GET /api/admin/google/accounts': { request: void; response: ListGoogleAccountsResponse };
+  'POST /api/admin/google/connect': { request: CompleteUploadRequest; response: ConnectGoogleAccountResponse };
+  'POST /api/admin/google/accounts/:id/check': { request: CompleteUploadRequest; response: CheckGoogleAccountResponse };
+  'PATCH /api/admin/google/accounts/:id': { request: UpdateGoogleAccountRequest; response: UpdateGoogleAccountResponse };
+  'DELETE /api/admin/google/accounts/:id': { request: CompleteUploadRequest; response: DeleteGoogleAccountResponse };
+  'POST /api/admin/shares/:id/account': { request: ChangeShareAccountRequest; response: ChangeShareAccountResponse };
   'GET /api/admin/shares': { request: void; response: ListSharesResponse };
   'POST /api/admin/shares': { request: CreateShareRequest; response: CreateShareResponse };
   'PATCH /api/admin/shares/:id': { request: UpdateShareRequest; response: UpdateShareResponse };

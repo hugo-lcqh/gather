@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { GoogleAccountsStore } from '../server/google-accounts-store.js';
+import { SecretCipher } from '../server/secret-cipher.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CreateShareRequest } from '../shared/contracts.js';
@@ -156,6 +159,142 @@ describe('keyed share creation', () => {
     expect(drive.generateFileId).not.toHaveBeenCalled();
     expect(drive.createFolder).not.toHaveBeenCalled();
     expect(drive.checkFolderAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('account snapshots and legacy replay', () => {
+  function accounts() {
+    return new GoogleAccountsStore(db, new SecretCipher(new Map([[1, Buffer.alloc(32, 7)]]), 1));
+  }
+  function addAccount(root = 'db_root') {
+    const manager = accounts();
+    manager.saveClient({ clientId: 'client', clientSecret: 'test-secret' });
+    const row = manager.upsertAccount({ email: `${root}@example.test`, displayName: root, permissionId: root,
+      oauthClientId: 'client', refreshToken: 'test-refresh', rootFolderId: root });
+    return manager.activateAccount(row.id, row.updated_at);
+  }
+  function registered(rootFolderId: string | null = 'root') {
+    const forAccount = vi.fn((_id: string | null, _operation: 'create') => drive);
+    return { creator: new ShareCreationService({ store, registry: { forAccount }, rootFolderId: rootFolderId ?? undefined, instanceId: 'installation' }), forAccount };
+  }
+  it('uses a canonical active default and persists account/root on both request and share', async () => {
+    const account = addAccount();
+    const { creator, forAccount } = registered();
+    const share = await creator.create({ ...INPUT, accountId: account.id }, KEY);
+    expect(share.account_id).toBe(account.id);
+    expect(store.get(KEY)).toMatchObject({ account_id: account.id, parent_folder_id: 'db_root' });
+    expect(forAccount).toHaveBeenCalledExactlyOnceWith(account.id, 'create');
+    expect(drive.createFolder).toHaveBeenCalledWith(expect.objectContaining({ parentFolderId: 'db_root' }));
+    expect((await creator.create(INPUT, OTHER_KEY)).account_id).toBe(account.id);
+  });
+  it('recovers with the winning account/root after default and root changes, and conflicts on another explicit account', async () => {
+    const a = addAccount('root_a');
+    const { creator, forAccount } = registered(null);
+    drive.createFolder.mockRejectedValueOnce(new GoogleDriveError('DRIVE_UNAVAILABLE', true));
+    await expect(creator.create(INPUT, KEY)).rejects.toThrow('DRIVE_UNAVAILABLE');
+    const b = addAccount('root_b');
+    accounts().setDefault(b.id);
+    db.connection.prepare('UPDATE google_accounts SET root_folder_id = ? WHERE id = ?').run('changed_root', a.id);
+    const hash = store.get(KEY)!.request_hash;
+    await expect(creator.create({ ...INPUT, accountId: b.id }, KEY)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await creator.create(INPUT, KEY)).account_id).toBe(a.id);
+    expect(forAccount.mock.calls).toEqual([[a.id, 'create'], [a.id, 'create']]);
+    expect(drive.createFolder.mock.calls[1][0].parentFolderId).toBe('root_a');
+    expect(store.get(KEY)!.request_hash).toBe(hash);
+  });
+  it('uses the winning reservation when the default changes during concurrent PIN hashing', async () => {
+    const a = addAccount('root_a');
+    const { creator } = registered();
+    const entered = deferred<void>();
+    const proceed = deferred<string>();
+    const pin = await auth.hashPin('1234');
+    vi.spyOn(auth, 'hashPin').mockImplementationOnce(() => { entered.resolve(); return proceed.promise; });
+    const first = creator.create({ ...INPUT, passcode: '1234' }, KEY);
+    await entered.promise;
+    store.reserve({ idempotency_key: KEY, title: INPUT.title, folder_mode: 'auto', passcode_hash: pin });
+    const b = addAccount('root_b');
+    accounts().setDefault(b.id);
+    proceed.resolve(pin);
+    expect((await first).account_id).toBe(a.id);
+    expect(drive.createFolder).toHaveBeenCalledWith(expect.objectContaining({ parentFolderId: 'root_a' }));
+  });
+  it('returns the current share after a transfer but compares explicit account to the creation snapshot', async () => {
+    const a = addAccount('root_a');
+    const b = addAccount('root_b');
+    const { creator, forAccount } = registered();
+    const share = await creator.create({ ...INPUT, accountId: a.id }, KEY);
+    db.connection.prepare('UPDATE shares SET account_id = ?, folder_id = ? WHERE id = ?').run(b.id, 'transferred', share.id);
+    expect(await creator.create(INPUT, KEY)).toMatchObject({ account_id: b.id, folder_id: 'transferred' });
+    expect(await creator.create({ ...INPUT, accountId: a.id }, KEY)).toMatchObject({ account_id: b.id });
+    await expect(creator.create({ ...INPUT, accountId: b.id }, KEY)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(forAccount).toHaveBeenCalledTimes(1);
+  });
+  it('ignores an inactive default for env fallback, without falling back for an explicit account', async () => {
+    const account = addAccount();
+    accounts().updateAccount(account.id, { disabled: true });
+    const { creator } = registered();
+    expect((await creator.create(INPUT, KEY)).account_id).toBeNull();
+    await expect(creator.create({ ...INPUT, accountId: account.id }, OTHER_KEY)).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(store.get(OTHER_KEY)).toBeUndefined();
+  });
+  it('uses env fallback, supports explicit env despite a DB default, and fails closed without either', async () => {
+    const { creator } = registered();
+    expect((await creator.create(INPUT, KEY)).account_id).toBeNull();
+    addAccount();
+    expect((await creator.create({ ...INPUT, accountId: 'env' }, OTHER_KEY)).account_id).toBeNull();
+    db.connection.prepare('UPDATE google_accounts SET is_default = 0').run();
+    await expect(registered(null).creator.create(INPUT, '32345678-1234-4234-8234-123456789abc')).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+  });
+  it.each(['disabled', 'needs_reauth', 'provisioning', 'deleted'] as const)('never allocates for an explicit %s account', async status => {
+    const account = addAccount();
+    db.connection.prepare('UPDATE google_accounts SET status = ?, disabled = ?, is_default = 0 WHERE id = ?')
+      .run(status === 'disabled' ? 'active' : status, Number(status === 'disabled'), account.id);
+    await expect(registered().creator.create({ ...INPUT, accountId: account.id }, KEY)).rejects.toThrow('DRIVE_AUTH_UNAVAILABLE');
+    expect(store.get(KEY)).toBeUndefined();
+    expect(drive.generateFileId).not.toHaveBeenCalled();
+  });
+  it.each(['disabled', 'deleted', 'client-changed'])('does not publish when %s happens while a fake registry folder call is pending', async reason => {
+    const account = addAccount();
+    const { creator } = registered();
+    const pending = deferred<{ folderId: string }>();
+    drive.createFolder.mockReturnValueOnce(pending.promise);
+    const creating = creator.create({ ...INPUT, accountId: account.id }, KEY);
+    const rejected = expect(creating).rejects.toMatchObject({ code: 'DRIVE_AUTH_UNAVAILABLE' });
+    await vi.waitFor(() => expect(drive.createFolder).toHaveBeenCalledTimes(1));
+    const snapshot = store.get(KEY)!;
+    if (reason === 'disabled') accounts().updateAccount(account.id, { disabled: true });
+    else if (reason === 'client-changed') db.connection.prepare("UPDATE google_oauth_client SET client_id='changed'").run();
+    // Simulate deletion by a stale writer bypassing the new pending-request deletion guard.
+    else db.connection.prepare("UPDATE google_accounts SET status='deleted',is_default=0,token_ciphertext=NULL,token_iv=NULL,token_tag=NULL,key_version=NULL WHERE id=?").run(account.id);
+    pending.resolve({ folderId: 'child' });
+    await rejected;
+    expect(db.listShares()).toEqual([]);
+    expect(store.get(KEY)).toMatchObject({ ...snapshot, state: 'pending', lease_token: null, lease_expires_at: null });
+    expect(drive.generateFileId).toHaveBeenCalledTimes(1);
+  });
+  it('rejects manual folders for DB accounts but permits explicit env manual folders', async () => {
+    const account = addAccount();
+    const { creator } = registered();
+    await expect(creator.create({ title: 'Manual', folderId: 'manual', accountId: account.id }, KEY)).rejects.toMatchObject({ code: 'INVALID_REQUEST', field: 'folderMode' });
+    expect(store.get(KEY)).toBeUndefined();
+    expect((await creator.create({ title: 'Manual', folderId: 'manual', accountId: 'env' }, KEY)).account_id).toBeNull();
+  });
+  it.each([false, true])('replays a v3 env hash without resolving the changed default (completed=%s)', async completed => {
+    const snapshot = store.reserve({ idempotency_key: KEY, folder_mode: 'auto', title: INPUT.title, parent_folder_id: 'old_root' });
+    if (completed) {
+      const claim = store.claim(KEY)!;
+      store.saveFolderId(KEY, claim.lease_token!, 'legacy_child');
+      store.complete(KEY, claim.lease_token!);
+    }
+    const legacyHash = createHash('sha256').update(JSON.stringify([1, 'auto', INPUT.title, null, 10737418240, null, false])).digest('hex');
+    db.connection.prepare('UPDATE share_creation_requests SET request_hash = ? WHERE idempotency_key = ?').run(legacyHash, KEY);
+    const account = addAccount();
+    const { creator, forAccount } = registered(null);
+    await expect(creator.create({ ...INPUT, accountId: account.id }, KEY)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await creator.create(INPUT, KEY)).id).toBe(snapshot.share_id);
+    expect(store.get(KEY)!.request_hash).toBe(legacyHash);
+    expect(forAccount.mock.calls).toEqual(completed ? [] : [[null, 'create']]);
+    if (!completed) expect(drive.createFolder).toHaveBeenCalledWith(expect.objectContaining({ parentFolderId: 'old_root' }));
   });
 });
 

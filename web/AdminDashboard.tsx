@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Copy, Folder, Power, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowRightLeft, Copy, Folder, Power, RotateCcw, Trash2 } from 'lucide-react';
+import { AdminDialog } from './AdminDialog';
+import { AccountIdentity, AccountRadioGroup } from './GoogleAccountUi';
+import type { AdminTab } from './admin-navigation';
 import { MAX_FILE_BYTES, normalizeFolderName } from '../shared/contracts';
-import type { CreateShareRequest } from '../shared/contracts';
+import type { ChangeShareAccountRequest, CreateShareRequest, GoogleAccountDto } from '../shared/contracts';
+import { GoogleAccounts } from './GoogleAccounts';
 import type { AdminShareDto, AnalyticsQuery, AnalyticsResponse, UploadersResponse, AdminUploadsResponse, AdminMonitoredUploadDto, DriveStatusResponse, UploadStatus, ObservedUploadPhase } from '../shared/contracts';
 import './admin-v2.css';
 import { ApiClient, ApiError } from './api';
@@ -31,10 +35,10 @@ export function parseDriveFolder(value: string): string {
   throw new Error('Dán Folder ID hoặc URL thư mục https://drive.google.com/drive/folders/…');
 }
 
-export interface AdminDashboardProps { api: ApiClient; activity?: boolean }
+export interface AdminDashboardProps { api: ApiClient; tab?: AdminTab; onOpenGoogle?: () => void }
 
-/** Authenticated share management; the route owns login/session/logout. */
-export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
+/** Authenticated share management; the route owns login/session/logout and tabs. */
+export function AdminDashboard({ api, tab = 'links', onOpenGoogle }: AdminDashboardProps) {
   const [shares, setShares] = useState<AdminShareDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -49,13 +53,47 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
   const [limit, setLimit] = useState('10');
   const [busy, setBusy] = useState(false);
   const [folderMode, setFolderMode] = useState<'auto' | 'manual'>('auto');
-  // In-memory only: retries must never mint a new key or reconstruct a payload from form state.
+  // null is loading; unavailable restores the pre-v4 env-only request contract.
+  const [accounts, setAccounts] = useState<GoogleAccountDto[] | null | 'unavailable'>(null);
+  const legacyEnvMode = accounts === 'unavailable';
+  const loadedAccounts = Array.isArray(accounts) ? accounts : null;
+  const [accountId, setAccountId] = useState('');
+  const [accountChosen, setAccountChosen] = useState(false);
+  // In-memory only: retries never reconstruct a payload or resolve a new default.
   const [pending, setPending] = useState<{ key: string; payload: CreateShareRequest } | null>(null);
+  const usableAccounts = loadedAccounts?.filter((account) => account.status === 'active') ?? [];
+  const preferredAccountId = usableAccounts.find((account) => account.isDefault)?.id
+    ?? usableAccounts.find((account) => account.id === 'env')?.id ?? '';
+  const selectedAccountId = pending ? pending.payload.accountId ?? 'env'
+    : legacyEnvMode ? 'env' : accountChosen ? accountId : preferredAccountId;
+  const selectedAccount = usableAccounts.find((account) => account.id === selectedAccountId);
+  const rootLabel = selectedAccountId === 'env' ? 'Team Uploads' : 'Gather Uploads';
+  const [transfer, setTransfer] = useState<{ share: AdminShareDto; target: string; payload?: ChangeShareAccountRequest; retryable?: boolean; error?: string } | null>(null);
+  const transferInFlight = useRef(false);
+  const transferButton = useRef<HTMLButtonElement | null>(null);
+  const sharesHeading = useRef<HTMLHeadingElement>(null);
+  const receiveAccounts = useCallback((next: GoogleAccountDto[]) => { setAccounts(next); }, []);
+  const refreshShares = useCallback(() => { setAttempt((old) => old + 1); }, []);
+  // Leaving links closes only the dialog, never the pending create snapshot/key.
+  useEffect(() => { if (tab !== 'links' && !transferInFlight.current) setTransfer(null); }, [tab]);
   const inFlight = useRef(false);
   const [canRetry, setCanRetry] = useState(false);
   const [retryAt, setRetryAt] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectedAccountId !== 'env' && !pending) setFolderMode('auto');
+  }, [selectedAccountId, pending]);
+  useEffect(() => {
+    // The settings panel loads client configuration too, so its success callback
+    // alone cannot distinguish a legacy accounts endpoint from a pending request.
+    const controller = new AbortController();
+    setAccounts(null);
+    void api.listGoogleAccounts(controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setAccounts(result.accounts); })
+      .catch(() => { if (!controller.signal.aborted) setAccounts('unavailable'); });
+    return () => controller.abort();
+  }, [api]);
   useEffect(() => {
     if (!retryAt) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -82,7 +120,7 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
       const result = await api.createShare(snapshot.payload, snapshot.key);
       setShares((old) => [result, ...old.filter((share) => share.id !== result.id)]);
       setTitle(''); setFolder(''); setPin(''); setLimit('10'); setFolderMode('auto');
-      setPending(null); setRetryAt(0); setWaiting(false);
+      setPending(null); setRetryAt(0); setWaiting(false); setAccountChosen(false);
       setFeedback('Đã tạo link chia sẻ. Sao chép link để gửi cho nhóm.');
     } catch (reason) {
       const retryable = reason instanceof ApiError && reason.retryable;
@@ -96,6 +134,8 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
   function create(event: FormEvent) {
     event.preventDefault(); if (inFlight.current || pending || loading) return;
     setError(''); setFeedback('');
+    if (!legacyEnvMode && !selectedAccount) { setError('Chọn một tài khoản Google đang hoạt động trước khi tạo link.'); return; }
+    if (folderMode === 'manual' && selectedAccountId !== 'env') { setError('Chỉ tài khoản từ biến môi trường hỗ trợ nhập thư mục thủ công.'); return; }
     const maxFileBytes = Math.floor(Number(limit) * 1024 ** 3);
     if (!title.trim() || !Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0 || maxFileBytes > MAX_FILE_BYTES) { setError('Nhập tên link và hạn mức lớn hơn 0, tối đa 10 GB mỗi file.'); return; }
     let destination: { folderMode: 'auto' } | { folderMode: 'manual'; folderId: string };
@@ -111,6 +151,9 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
     const payload: CreateShareRequest = destination.folderMode === 'auto'
       ? { title: normalizedTitle, folderMode: 'auto', maxFileBytes, ...(pin ? { passcode: pin } : {}) }
       : { title: normalizedTitle, folderMode: 'manual', folderId: destination.folderId, maxFileBytes, ...(pin ? { passcode: pin } : {}) };
+    // Legacy servers expect no accountId; retries keep that exact contract even
+    // if the accounts endpoint becomes available while this request is pending.
+    if (!legacyEnvMode) payload.accountId = selectedAccountId;
     const snapshot = { key: crypto.randomUUID(), payload: Object.freeze(payload) };
     setPending(snapshot);
     void submitSnapshot(snapshot);
@@ -143,22 +186,80 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
         ? `Link “${share.title}” đã có lượt upload nên không thể xóa. Hãy dùng “Tắt link”.` : safeError(failure));
     } finally { setShareBusy(null); }
   }
+  function closeTransfer() {
+    if (transferInFlight.current) return;
+    setTransfer(null);
+    transferButton.current?.focus();
+  }
+  async function changeAccount() {
+    if (!transfer || transferInFlight.current || (transfer.payload && !transfer.retryable)) return;
+    const payload = transfer.payload ?? Object.freeze({ accountId: transfer.target, expectedAccountId: transfer.share.accountId ?? 'env' });
+    if (!transfer.payload && !usableAccounts.some((account) => account.id === payload.accountId)) return;
+    transferInFlight.current = true; setShareBusy(transfer.share.id);
+    setTransfer({ ...transfer, payload, error: '' });
+    try {
+      const updated = await api.changeShareAccount(transfer.share.id, payload);
+      setShares((old) => old.map((item) => item.id === updated.id ? updated : item));
+      setFeedback('Đã chuyển tài khoản cho link. File cũ và lượt tải lên đang chạy vẫn ở tài khoản cũ.');
+      setTransfer(null); transferButton.current?.focus();
+    } catch (reason) {
+      const changed = reason instanceof ApiError && reason.code === 'SHARE_ACCOUNT_CHANGED';
+      setTransfer({ ...transfer, payload, retryable: !changed && reason instanceof ApiError && reason.retryable,
+        error: changed ? 'Tài khoản của link đã thay đổi. Đóng hộp xác nhận và làm mới danh sách trước khi chuyển lại.' : safeError(reason) });
+    } finally { transferInFlight.current = false; setShareBusy(null); }
+  }
+  const accountLabel = (id: string, email?: string | null) => email || loadedAccounts?.find((account) => account.id === id)?.email || (id === 'env' ? 'Tài khoản từ biến môi trường' : 'Tài khoản Google đã lưu');
+  const accountWarning = (account: GoogleAccountDto | undefined): string | null => {
+    if (account?.status === 'needs_reauth') return 'Tài khoản cần cấp quyền lại';
+    if (account?.health?.state !== 'error') return null;
+    switch (account.health.errorCode) {
+      case 'DRIVE_AUTH_UNAVAILABLE': return 'Chưa thể xác thực với Google Drive';
+      case 'DRIVE_QUOTA_EXCEEDED': return 'Google Drive đã hết dung lượng';
+      default: return 'Chưa thể kết nối Google Drive';
+    }
+  };
+  const warningAccounts = loadedAccounts?.filter((account) => accountWarning(account)) ?? [];
+  const googleLink = <a className="button" href="/admin/google" onClick={(event) => {
+    if (onOpenGoogle && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault(); onOpenGoogle();
+    }
+  }}>Mở Tài khoản Google</a>;
   async function copy(share: AdminShareDto) {
     const url = new URL(`/s/${encodeURIComponent(share.slug)}`, window.location.origin).href;
     setCopyFallback('');
     try { await navigator.clipboard.writeText(url); setFeedback(`Đã sao chép link “${share.title}”.`); }
     catch { setCopyFallback(url); setFeedback('Trình duyệt không cho phép sao chép. Chọn và sao chép link bên dưới.'); }
   }
-  return <><div className="dashboard-grid" hidden={activity}><section className="shares-section" aria-labelledby="shares-heading"><div className="section-heading"><div className="share-heading"><h2 id="shares-heading">Link chia sẻ</h2><span className="muted">{shares.length} không gian</span></div><button className="text-button" disabled={loading} onClick={() => setAttempt((old) => old + 1)}><RotateCcw aria-hidden="true" />Làm mới danh sách</button></div>
-    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="link-list">{shares.map((share) => <li className="link" key={share.id}><div className="share-title-row"><h3>{share.title}</h3><div className="share-chips"><span className={`chip ${share.active && !(share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) ? 'ok' : 'bad'}`}>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'}</span><span className="chip">{share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'}</span></div></div><div className="share-url-row"><div className="share-detail"><code className="url">/s/{share.slug}</code><span className="share-limit">Hạn mức {formatBytes(share.maxFileBytes)} / file</span></div><div className="share-actions"><button aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button><button className="share-secondary" disabled={shareBusy !== null} aria-label={`${share.active ? 'Tắt' : 'Mở lại'} link ${share.title}`} onClick={() => { void setActive(share, !share.active); }}><Power aria-hidden="true" /><span>{share.active ? 'Tắt link' : 'Mở lại'}</span></button><button className="share-secondary share-danger" disabled={shareBusy !== null} aria-label={`Xóa link ${share.title}`} onClick={() => { void removeShare(share); }}><Trash2 aria-hidden="true" /><span>Xóa</span></button></div></div></li>)}</ul>}
+  return <>{tab === 'google' && <GoogleAccounts api={api} onAccountsChange={receiveAccounts} onRefresh={refreshShares} />}
+    <div hidden={tab !== 'links'}>
+      {warningAccounts.length > 0 && <div className="share-account-warning" role="status"><AlertTriangle aria-hidden="true" /><p><strong>{warningAccounts.length} tài khoản Google cần kiểm tra.</strong> Quyền truy cập hoặc kết nối Drive có thể ảnh hưởng đến việc nhận file mới.</p>{googleLink}</div>}
+      <div className="dashboard-grid"><section className="shares-section" aria-labelledby="shares-heading"><div className="section-heading"><div className="share-heading"><h2 ref={sharesHeading} tabIndex={-1} id="shares-heading">Link chia sẻ</h2><span className="muted">{shares.length} không gian</span></div><button className="text-button" disabled={loading} onClick={() => setAttempt((old) => old + 1)}><RotateCcw aria-hidden="true" />Làm mới danh sách</button></div>
+    {loading ? <p role="status">Đang tải các link…</p> : loadFailed ? <p className="empty-state">Chưa tải được danh sách. Chọn “Làm mới danh sách” để thử lại.</p> : shares.length === 0 ? <div className="dashboard-empty"><Folder aria-hidden="true" /><h3>Một link, cả nhóm cùng gửi.</h3><p>Tạo link đầu tiên để bắt đầu nhận ảnh và video vào Drive.</p></div> : <ul className="link-list">{shares.map((share) => {
+      const sourceId = share.accountId ?? 'env';
+      const source = loadedAccounts?.find((account) => account.id === sourceId);
+      const warning = accountWarning(source);
+      const target = usableAccounts.find((account) => account.id !== sourceId);
+      const transferAction = target && <button className={warning ? 'google-accent' : 'share-secondary'} disabled={shareBusy !== null || transfer !== null} aria-haspopup="dialog" aria-label={`Chuyển tài khoản cho link ${share.title}`} onClick={(event) => { transferButton.current = event.currentTarget; setTransfer({ share: Object.freeze({ ...share }), target: target.id }); }}><ArrowRightLeft aria-hidden="true" />Chuyển tài khoản</button>;
+      return <li className="link" key={share.id}><div className="share-title-row"><h3>{share.title}</h3><div className="share-chips"><span className={`chip ${share.active && !(share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) ? 'ok' : 'bad'}`}>{share.active ? share.expiresAt && Date.parse(share.expiresAt) <= Date.now() ? 'Đã hết hạn' : 'Đang mở' : 'Đã đóng'}</span><span className="chip">{share.requiresPasscode ? 'Có mã PIN' : 'Không có PIN'}</span>{warning && <span className="chip share-warning-chip">{warning}</span>}</div></div><div className="share-url-row"><div className="share-detail"><code className="url">/s/{share.slug}</code><span className="share-limit">Hạn mức {formatBytes(share.maxFileBytes)} / file</span><span className="share-account-destination">Lưu vào <AccountIdentity account={{ id: sourceId, email: accountLabel(sourceId, share.accountEmail), displayName: source?.displayName }} /></span></div><div className="share-actions">{warning && transferAction}<button className={warning && target ? 'share-secondary' : 'google-accent'} aria-label={`Sao chép link ${share.title}`} onClick={() => { void copy(share); }}><Copy aria-hidden="true" /><span>Copy link</span></button>{!warning && transferAction}<button className="share-secondary" disabled={shareBusy !== null} aria-label={`${share.active ? 'Tắt' : 'Mở lại'} link ${share.title}`} onClick={() => { void setActive(share, !share.active); }}><Power aria-hidden="true" /><span>{share.active ? 'Tắt link' : 'Mở lại'}</span></button><button className="share-secondary share-danger" disabled={shareBusy !== null} aria-label={`Xóa link ${share.title}`} onClick={() => { void removeShare(share); }}><Trash2 aria-hidden="true" /><span>Xóa</span></button></div></div>{warning && !target && <div className="share-transfer-help"><p>Chưa có tài khoản khác đang hoạt động để chuyển link. Kiểm tra hoặc kết nối thêm tài khoản Google.</p>{googleLink}</div>}</li>;
+    })}</ul>}
+    {transfer && <AdminDialog open={tab === 'links'} title={`Chuyển tài khoản cho “${transfer.share.title}”`} busy={shareBusy !== null} onCancel={closeTransfer} onSubmit={changeAccount} returnFocusRef={transferButton} fallbackFocusRef={sharesHeading}
+      description={<p>Đang lưu vào <AccountIdentity account={{ id: transfer.share.accountId ?? 'env', email: accountLabel(transfer.share.accountId ?? 'env', transfer.share.accountEmail) }} /></p>}
+      actions={<><button type="button" onClick={closeTransfer}>Hủy</button><button type="submit" className="google-accent" disabled={(!!transfer.payload && !transfer.retryable) || (!transfer.payload && !usableAccounts.some((account) => account.id === transfer.target))}>{shareBusy !== null ? 'Đang chuyển tài khoản…' : transfer.payload ? 'Thử lại chuyển tài khoản' : 'Chuyển tài khoản'}</button></>}>
+      <AccountRadioGroup accounts={(loadedAccounts ?? []).filter((account) => account.id !== (transfer.share.accountId ?? 'env'))} legend="File mới sẽ vào" name="transfer-account" value={transfer.target} disabled={shareBusy !== null || !!transfer.payload} onChange={(target) => setTransfer({ ...transfer, target })} />
+      <ul className="share-transfer-effects"><li>File mới sẽ vào thư mục được tạo trong {transfer.target === 'env' ? 'Team Uploads' : 'Gather Uploads'} của {accountLabel(transfer.target)}.</li><li>File cũ vẫn ở tài khoản cũ, không bị di chuyển hoặc xóa.</li><li>Lượt tải lên đang chạy hoàn tất ở tài khoản cũ.</li></ul>
+      {transfer.error && <p role="alert">{transfer.error}</p>}
+    </AdminDialog>}
     <p role="status" className="feedback">{feedback}</p>{copyFallback && <label>Sao chép thủ công<input readOnly value={copyFallback} onFocus={(event) => event.currentTarget.select()} /></label>}
   </section><aside className="create-panel"><p className="eyebrow">THÊM MỘT KHÔNG GIAN</p><h2>Tạo link mới</h2><p className="muted">Chọn nơi lưu. Gửi link. Để cả nhóm góp những khoảnh khắc.</p><form className="stack" onSubmit={create}>
+    {loadedAccounts !== null && <><AccountRadioGroup accounts={loadedAccounts} legend="Lưu vào tài khoản" name="create-account" disabled={busy || pending !== null} value={selectedAccountId} onChange={(id) => { setAccountId(id); setAccountChosen(true); }} />{!selectedAccount && !pending && <p className="muted">Chọn tài khoản đang hoạt động hoặc mở Tài khoản Google để kết nối thêm.</p>}</>}
+    {legacyEnvMode && <p className="muted" role="status">Chưa tải được danh sách tài khoản Google. Bạn vẫn có thể tạo link bằng tài khoản từ biến môi trường.</p>}
     <label>Tên link<input ref={titleInput} disabled={busy || pending !== null} required maxLength={200} placeholder="Ví dụ: Hậu trường buổi chụp" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <fieldset className="share-destination" disabled={busy || pending !== null} aria-describedby="destination-help">
-      <legend>Nơi lưu trên Google Drive</legend>
-      <label className="share-destination-option"><input type="radio" name="folderMode" value="auto" checked={folderMode === 'auto'} onChange={() => setFolderMode('auto')} /><span>Tự tạo thư mục con trong Team Uploads</span></label>
-      <label className="share-destination-option"><input type="radio" name="folderMode" value="manual" checked={folderMode === 'manual'} onChange={() => setFolderMode('manual')} /><span>Nhập Folder ID / URL thủ công</span></label>
-      {folderMode === 'auto' ? <div id="destination-help" className="share-destination-help"><p className="share-folder-preview">Team Uploads / {title.trim().normalize('NFC') || 'Tên link của bạn'}</p><small>Mỗi link mới có thư mục riêng, kể cả khi trùng tên. Thư mục chỉ được tạo khi bạn gửi yêu cầu.</small></div> : <><p id="destination-help" className="muted">Dùng thư mục đã cấp quyền cho ứng dụng.</p><label>Google Drive Folder ID / URL<input required aria-label="Google Drive Folder ID / URL" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="drive.google.com/drive/folders/…" aria-describedby="folder-help" /><small id="folder-help">Thư mục phải thuộc tài khoản Drive đã kết nối và đã cấp quyền drive.file cho ứng dụng.</small></label></>}
+      <legend>Thư mục lưu</legend>
+      <label className="share-destination-option"><input type="radio" name="folderMode" value="auto" aria-label="Tạo thư mục mới" checked={folderMode === 'auto'} onChange={() => setFolderMode('auto')} /><span><strong>Tạo thư mục mới</strong><small className="share-folder-preview">{rootLabel} / {title.trim().normalize('NFC') || 'Tên link của bạn'}</small></span></label>
+      {selectedAccountId === 'env' && <label className="share-destination-option"><input type="radio" name="folderMode" value="manual" aria-label="Nhập Folder ID / URL thủ công" checked={folderMode === 'manual'} onChange={() => setFolderMode('manual')} /><span><strong>Dùng thư mục có sẵn</strong><small>Nhập Folder ID · chỉ với tài khoản biến môi trường</small></span></label>}
+      {selectedAccountId !== 'env' && <small>Nhập thư mục thủ công chỉ dành cho tài khoản từ biến môi trường.</small>}
+      {folderMode === 'auto' ? <div id="destination-help" className="share-destination-help"><small>Mỗi link mới có thư mục riêng, kể cả khi trùng tên. Thư mục chỉ được tạo khi bạn gửi yêu cầu.</small></div> : <><p id="destination-help" className="muted">Dùng thư mục đã cấp quyền cho ứng dụng.</p><label>Google Drive Folder ID / URL<input required aria-label="Google Drive Folder ID / URL" value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="drive.google.com/drive/folders/…" aria-describedby="folder-help" /><small id="folder-help">Thư mục phải thuộc tài khoản Drive đã kết nối và đã cấp quyền drive.file cho ứng dụng.</small></label></>}
     </fieldset>
     <label>Mã PIN <span className="muted">(tùy chọn)</span><input disabled={busy || pending !== null} type="password" minLength={4} maxLength={256} autoComplete="new-password" value={pin} onChange={(event) => setPin(event.target.value)} placeholder="Ít nhất 4 ký tự" /></label>
     <label>Hạn mức mỗi file (GB)<input disabled={busy || pending !== null} type="number" aria-label="Hạn mức mỗi file (GB)" required min="0.01" max="10" step="0.01" value={limit} onChange={(event) => setLimit(event.target.value)} aria-describedby="limit-help" /><small id="limit-help">1 GB = 1 GiB (1.024³ byte). Không phải tổng dung lượng link.</small></label>
@@ -168,8 +269,8 @@ export function AdminDashboard({ api, activity = false }: AdminDashboardProps) {
       {canRetry && <button type="button" className="primary" disabled={waiting} onClick={() => { if (canRetry && Date.now() >= retryAt) void submitSnapshot(pending); }}>Thử lại tạo link</button>}
       <p id="share-recovery-help">Yêu cầu cũ có thể đã tạo thư mục hoặc link. Hãy làm mới danh sách và kiểm tra Drive trước khi tạo lại. Tải lại trang sẽ mất khả năng thử lại yêu cầu này.</p>
       <button type="button" aria-describedby="share-recovery-help" onClick={startNewRequest}>Bắt đầu yêu cầu mới</button>
-    </div> : <button className="primary" disabled={busy || loading}>{busy ? folderMode === 'auto' ? 'Đang tạo thư mục và link…' : 'Đang tạo link…' : 'Tạo link chia sẻ'}</button>}
-  </form></aside></div>{activity && <AdminInsights api={api} shares={shares} />}</>;
+    </div> : <button className="primary" disabled={busy || loading || (!legacyEnvMode && !selectedAccount)}>{busy ? folderMode === 'auto' ? 'Đang tạo thư mục và link…' : 'Đang tạo link…' : 'Tạo link chia sẻ'}</button>}
+  </form></aside></div></div>{tab === 'activity' && <AdminInsights api={api} shares={shares} />}</>;
 }
 
 interface Snapshot<T> { data?: T; loading: boolean; error: boolean }

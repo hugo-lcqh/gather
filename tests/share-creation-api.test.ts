@@ -114,6 +114,82 @@ describe('share creation API composition', () => {
   });
 });
 
+describe('account-aware share creation API', () => {
+  function account(isDefault = false) {
+    db.connection.prepare(`INSERT OR IGNORE INTO google_oauth_client
+      (id,client_id,secret_ciphertext,secret_iv,secret_tag,key_version,updated_at)
+      VALUES (1,'client','test-ciphertext','test-iv','test-tag',1,?)`).run(new Date().toISOString());
+    const id = randomUUID();
+    db.connection.prepare(`INSERT INTO google_accounts
+      (id,email,display_name,permission_id,oauth_client_id,root_folder_id,root_folder_request_id,
+       token_ciphertext,token_iv,token_tag,key_version,status,is_default,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,1,'active',?,?,?)`).run(id, `${id}@example.test`, 'Test', id, 'client', `root-${id}`,
+      randomUUID(), 'secret-token-ciphertext', 'secret-iv', 'secret-tag', Number(isDefault), new Date().toISOString(), new Date().toISOString());
+    return id;
+  }
+
+  it('creates with the default or explicit account and projects account metadata on every admin response', async () => {
+    const defaultId = account(true);
+    const explicitId = account();
+    const forAccount = vi.fn(() => drive);
+    creation = new ShareCreationService({ store, registry: { forAccount }, rootFolderId: 'configured-root', instanceId: 'test-instance' });
+    app = createApp({ appOrigin: origin, auth, uploads, shareCreation: creation });
+    const body = { title: 'Default', folderMode: 'auto' };
+    const key = randomUUID();
+    const first = await post(body, key).expect(201);
+    expect(first.body).toMatchObject({ accountId: defaultId, accountEmail: `${defaultId}@example.test` });
+    expect(forAccount).toHaveBeenCalledWith(defaultId, 'create');
+    expect(drive.createFolder).toHaveBeenLastCalledWith(expect.objectContaining({ parentFolderId: `root-${defaultId}` }));
+    const second = await post({ ...body, title: 'Explicit', accountId: explicitId }, randomUUID()).expect(201);
+    expect(second.body).toMatchObject({ accountId: explicitId, accountEmail: `${explicitId}@example.test` });
+    expect(forAccount).toHaveBeenLastCalledWith(explicitId, 'create');
+    expect((await post({ ...body, accountId: explicitId }, key).expect(409)).body.error.code).toBe('CONFLICT');
+    const list = await request(app).get(path).set('Cookie', cookie).expect(200);
+    expect(list.body.shares).toEqual(expect.arrayContaining([first.body, second.body]));
+    const patched = await request(app).patch(`${path}/${first.body.id}`).set('Origin', origin).set('Cookie', cookie)
+      .set('X-CSRF-Token', csrf).send({ title: 'Renamed' }).expect(200);
+    expect(patched.body).toMatchObject({ accountId: defaultId, accountEmail: `${defaultId}@example.test` });
+    expect(JSON.stringify([first.body, second.body, list.body, patched.body])).not.toMatch(/secret-|token_|oauth_client/);
+    const sender = await request(app).get(`/api/shares/${first.body.slug}`).expect(200);
+    expect(Object.keys(sender.body).sort()).toEqual(['active', 'createdAt', 'expiresAt', 'id', 'maxFileBytes', 'requiresPasscode', 'slug', 'title']);
+  });
+
+  it('keeps unkeyed manual env selection despite a DB default and rejects manual DB account injection', async () => {
+    const id = account(true);
+    const legacy = await post({ title: 'Legacy', folderId: 'manual-folder' }).expect(201);
+    expect(legacy.body).toMatchObject({ accountId: 'env', accountEmail: null });
+    await post({ title: 'Manual DB', folderId: 'manual-folder', accountId: id }).expect(400);
+    await post({ title: 'Manual env', folderId: 'manual-folder', accountId: 'env' }).expect(201);
+    expect(drive.checkFolderAccess).toHaveBeenCalledTimes(2);
+    expect(db.listShares()).toHaveLength(2);
+  });
+
+  it('returns an allowlisted auth error without publishing when an account is deleted during Google creation', async () => {
+    const id = account();
+    creation = new ShareCreationService({ store, registry: { forAccount: () => drive }, instanceId: 'test-instance' });
+    app = createApp({ appOrigin: origin, auth, uploads, shareCreation: creation });
+    drive.createFolder.mockImplementationOnce(async input => {
+      db.connection.prepare("UPDATE google_accounts SET status='deleted',token_ciphertext=NULL,token_iv=NULL,token_tag=NULL,key_version=NULL WHERE id=?").run(id);
+      return { folderId: input.folderId };
+    });
+    const key = randomUUID();
+    const response = await post({ title: 'Race', folderMode: 'auto', accountId: id }, key).expect(503);
+    expect(response.body.error.code).toBe('DRIVE_AUTH_UNAVAILABLE');
+    expect(db.listShares()).toEqual([]);
+    expect(store.get(key)).toMatchObject({ account_id: id, state: 'pending', folder_id: 'allocated-child', lease_token: null });
+    expect(drive.generateFileId).toHaveBeenCalledOnce();
+  });
+
+  it.each(['disabled', 'needs_reauth', 'provisioning', 'deleted'])('rejects new shares for a %s account before allocation', async status => {
+    const id = account();
+    db.connection.prepare('UPDATE google_accounts SET status = ?, disabled = ? WHERE id = ?')
+      .run(status === 'disabled' ? 'active' : status, Number(status === 'disabled'), id);
+    const response = await post({ title: 'Blocked', folderMode: 'auto', accountId: id }, randomUUID()).expect(503);
+    expect(response.body.error.code).toBe('DRIVE_AUTH_UNAVAILABLE');
+    expectNoEffects();
+  });
+});
+
 describe('share creation trust boundary', () => {
   it('rejects guest/member, foreign/missing Origin and invalid CSRF before allocation', async () => {
     const body = { title: 'Auto', folderMode: 'auto' };
